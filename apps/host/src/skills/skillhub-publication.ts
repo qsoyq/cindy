@@ -40,6 +40,8 @@ export interface SkillhubPublicationPorts extends Pick<SkillPublishPorts, 'owner
   memberId?: () => string | null;
   ownerType?: () => string | null;
   onProgress(owner: Context['owner'], event: PublishProgressEvent): void;
+  /** Observe a new recovery attempt without extending a caller's foreground wait. */
+  onRecoveryStarted?(completion: Promise<void>): void;
   pollIntervalMs?: number;
 }
 
@@ -448,6 +450,7 @@ export function createSkillhubPublication(
     void promise.finally(() => {
       if (recovery?.promise === promise) recovery = undefined;
     }).catch(() => undefined);
+    ports.onRecoveryStarted?.(promise);
     if (waitMs > 0) {
       await Promise.race([promise, new Promise(resolve => setTimeout(resolve, waitMs))]);
     } else {

@@ -168,9 +168,10 @@ async function fixture(context, controls = {}) {
       && [managedPath, managedPath + '/files'].includes(requestUrl.pathname)) {
       return reply({ error: { code: 'SKILL_NOT_FOUND' } }, 404);
     }
-    if (controls.slowGet) {
-      controls.slowGet.resolve();
-      await controls.releaseGet?.promise;
+    const pause = controls.pauseRecovery;
+    if (pause && requestUrl.pathname === managedPath) {
+      pause.started.resolve();
+      await pause.release.promise;
     }
     if (deleted || controls.missing || controls.missingNames?.has(new URL(route, hubUrl).pathname.split('/')[4])) {
       return reply({error:{code:'SKILL_NOT_FOUND'}},404);
@@ -190,6 +191,7 @@ async function fixture(context, controls = {}) {
   });
   const hubUrl = await listen(t, hub);
   const logs = [];
+  let recovery;
   const bindings = () => skillhubIpcBindings({ skillhub: {
     getMaker: () => ({ listCustomizations: async () => {
       const pause = controls.pauseScan;
@@ -228,6 +230,7 @@ async function fixture(context, controls = {}) {
         }, assertWritable)
         : (url, init, check) => { check(); assert.ok(url.startsWith(hubUrl + '/')); return fetch(url, init); },
       pollIntervalMs: 5,
+      onRecoveryStarted(completion) { recovery = completion; },
       onProgress(ownerStamp, payload) {
         events.publish({ type: 'plugin_push', channel: SKILLHUB_PUBLISH_PROGRESS, ownerStamp, payload });
       },
@@ -262,7 +265,35 @@ async function fixture(context, controls = {}) {
 
   const work = path.join(profile,'owners',digest(owner.dataOwnerId).slice(0,20),'skillhub-publications');
   const stages = () => fs.existsSync(work) ? fs.readdirSync(work).sort() : [];
-  async function resetRoute(runScan=true) { held=false; holdGeneration++; route=newRoute(); if (runScan) return scan(); }
+  function pauseRecovery() {
+    const pause = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    controls.pauseRecovery = pause;
+    return pause;
+  }
+  function waitForRecovery() {
+    assert.ok(recovery, 'expected a recovery attempt');
+    return recovery;
+  }
+  async function scanAndWaitForRecovery() {
+    const previous = recovery;
+    const result = await scan();
+    if (result.success) {
+      assert.notEqual(recovery, previous, 'expected scan to start a new recovery attempt');
+      await waitForRecovery();
+    }
+    return result;
+  }
+  function resetRoute(runScan = true) {
+    held = false;
+    holdGeneration++;
+    recovery = undefined;
+    route = newRoute();
+    if (runScan) return scanAndWaitForRecovery();
+  }
+  t.after(async () => {
+    controls.pauseRecovery?.release.resolve();
+    await recovery;
+  });
   await scan();
   if (!controls.userSkill) {
     const renamed = await invoke('rename-local',[{absolutePath,newName:'renamed'}]);
@@ -270,7 +301,7 @@ async function fixture(context, controls = {}) {
     name='renamed'; absolutePath=renamed.newAbsolutePath;
   }
   return {profile, name, absolutePath, owner, work, stages, scan, publish, invoke, resetRoute, commits, requests, requestsOf, held:()=>held, ossBytes,
-    queueHeld: () => coexistence?.queue.isHeldForDesktop() ?? false};
+    pauseRecovery, scanAndWaitForRecovery, waitForRecovery, queueHeld: () => coexistence?.queue.isHeldForDesktop() ?? false};
 }
 const capture = promise => promise.catch(error => ({code:error.code,message:error.message}));
 test('a user Skill publishes and reconciles after a hold without a project', { timeout: 5000 }, async t => {
@@ -281,9 +312,6 @@ test('a user Skill publishes and reconciles after a hold without a project', { t
   assert.equal(await registry.getInstall(fixtureState.name, fixtureState.absolutePath), null);
 
   assert.equal((await fixtureState.resetRoute()).success, true);
-  for (let attempt = 0; attempt < 10000 && fixtureState.stages().length; attempt++) {
-    await new Promise(resolve => setImmediate(resolve));
-  }
   assert.equal(fixtureState.stages().length, 0);
   assert.equal((await registry.getInstall(fixtureState.name, fixtureState.absolutePath))?.version, '1.1.0');
   assert.match(fs.readFileSync(path.join(fixtureState.absolutePath, 'SKILL.md'), 'utf8'), /^version: 1.1.0$/m);
@@ -353,14 +381,14 @@ test('a newer registry entry keeps its snapshot and local file when an old recei
   await writeSnapshot(f.absolutePath, f.name, f.owner.dataOwnerId);
   const snapshot = path.join(getSnapshotPath(f.name, f.owner.dataOwnerId), 'SKILL.md');
   assert.equal((await f.publish()).success, true);
-  controls.slowGet = Promise.withResolvers();
-  controls.releaseGet = Promise.withResolvers();
-  t.after(controls.releaseGet.resolve);
-  const refresh = f.resetRoute();
-  await controls.slowGet.promise;
+  const pause = f.pauseRecovery();
+  f.resetRoute(false);
+  const refresh = f.scan();
+  await pause.started.promise;
   await registry.updateInstall(f.name, f.absolutePath, row('b-author', '2.0.0'));
-  controls.releaseGet.resolve();
+  pause.release.resolve();
   assert.equal((await refresh).success, true);
+  await f.waitForRecovery();
   assert.equal((await registry.getInstall(f.name, f.absolutePath)).version, '2.0.0');
   assert.equal(fs.readFileSync(snapshot, 'utf8'), oldContent);
   assert.equal(fs.readFileSync(liveMd, 'utf8'), oldContent);
@@ -633,24 +661,24 @@ test('commit is not dispatched when the receipt disappears after beforeCommit',a
     assert.equal(f.requestsOf('POST','/publish/commit'),0);
   } finally {fs.renameSync=rename;}
 });
-test('P2-2 two scans join one pair of reads while the proof is blocked', {timeout:30000}, async t=>{
-  const controls={holdCommit:true}; const f=await fixture(t,controls);
-  assert.equal((await f.publish()).success,true);
-  controls.slowGet=Promise.withResolvers(); controls.releaseGet=Promise.withResolvers();
-  const first=f.resetRoute(); await controls.slowGet.promise;
-  const second=f.scan({ id: 'second-document', signal: new AbortController().signal });
-  const samples=await Promise.all([first,second]);
-  // Both foreground scans returned while releaseGet is still unresolved: that is
-  // the latency bound, observed through the latch instead of a wall clock.
-  controls.releaseGet.resolve();
-  // Let the deferred recovery flight finish without a real-time wait.
-  for(let i=0;i<10000 && f.stages().length;i++) await new Promise(resolve=>setImmediate(resolve));
-  const reads=f.requests.filter(([m,r])=>m==='GET' && !r.includes('/scan?'));
-  console.log('foreground',{reads,receipts:f.stages().length,commits:f.commits.length});
-  for(const scan of samples) assert.equal(scan.success,true);
-  assert.equal(reads.length,2,'two scans share one info+files proof');
-  assert.equal(f.stages().length,0);
-  assert.equal(f.commits.length,1);
+test('P2-2 two scans join one pair of reads while the proof is blocked', { timeout: 30000 }, async t => {
+  const f = await fixture(t, { holdCommit: true });
+  assert.equal((await f.publish()).success, true);
+  const pause = f.pauseRecovery();
+  f.resetRoute(false);
+  const first = f.scan();
+  await pause.started.promise;
+  const recovery = f.waitForRecovery();
+  const second = f.scan({ id: 'second-document', signal: new AbortController().signal });
+  for (const scan of await Promise.all([first, second])) assert.equal(scan.success, true);
+  assert.equal(f.waitForRecovery(), recovery, 'both scans share the same recovery');
+  assert.equal(f.stages().length, 1, 'both scans return before the held proof completes');
+  pause.release.resolve();
+  await recovery;
+  const reads = f.requests.filter(([method, route]) => method === 'GET' && !route.includes('/scan?'));
+  assert.equal(reads.length, 2, 'two scans share one info+files proof');
+  assert.equal(f.stages().length, 0);
+  assert.equal(f.commits.length, 1);
 });
 test('P1-3 initially absent row acquires a successor while held',async t=>{
   const controls={holdCommit:true}; const f=await fixture(t,controls);
@@ -876,7 +904,7 @@ test('recovery gives an untried receipt priority over entries whose cooldown has
     assert.equal(f.stages().length, 3);
     assert.equal((await registry.getInstall(f.name, f.absolutePath)), null);
     elapsed += 61_000;
-    assert.equal((await f.scan()).success, true);
+    assert.equal((await f.scanAndWaitForRecovery()).success, true);
     assert.deepEqual(f.stages(), ['publish-missingone', 'publish-missingtwo']);
     assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
     assert.equal(f.commits.length, 1);
@@ -905,10 +933,22 @@ for (const [result, remote, recorded] of [
     const liveMd = path.join(f.absolutePath, 'SKILL.md');
     const original = fs.readFileSync(liveMd, 'utf8');
     assert.equal((await f.publish()).success, true);
-    assert.equal(f.stages().length, 1);
+    const stages = f.stages();
+    assert.equal(stages.length, 1);
 
     Object.assign(controls, remote);
-    assert.equal((await f.resetRoute()).success, true);
+    if (result === 'different rejected pending version') {
+      const pause = f.pauseRecovery();
+      f.resetRoute(false);
+      const scan = f.scan();
+      await pause.started.promise;
+      assert.equal((await scan).success, true);
+      assert.deepEqual(f.stages(), stages, 'scan returned while recovery was still blocked');
+      pause.release.resolve();
+      await f.waitForRecovery();
+    } else {
+      assert.equal((await f.resetRoute()).success, true);
+    }
     assert.deepEqual(f.stages(), []);
     assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
     const installed = await registry.getInstall(f.name, f.absolutePath);
