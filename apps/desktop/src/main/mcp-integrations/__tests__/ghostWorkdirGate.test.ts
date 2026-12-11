@@ -2375,6 +2375,25 @@ describe('Manual-only Ghost discovery and read gates', () => {
     expect(result.hits?.[0]?.snippet).toContain(' quota per project');
   });
 
+  it('uses the heading line from a search hit to read the correct duplicate section', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const section = '# Limits\nunique-keyword\n';
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), '# Limits\nordinary\n' + section);
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const result = await deps.readGhostManual({ ...request, query: 'unique' });
+    expect(result.hits).toHaveLength(1);
+    const hit = result.hits?.[0];
+    expect(hit).toMatchObject({ section: 'Limits', line: 4 });
+    expect(hit?.sectionLine).toBe(3);
+    expect(result.message).toContain('section=":<sectionLine>"');
+    await expect(deps.readGhostManual({ ...request, section: `:${hit?.sectionLine}` }))
+      .resolves.toMatchObject({ ok: true, content: section });
+  });
+
   it('recovers a missed section via the full outline and reconstructs a paged section with nested clauses', async () => {
     const ghost = manualOnlyGhost();
     listMock.mockReturnValue([ghost]);

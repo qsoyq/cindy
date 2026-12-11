@@ -157,6 +157,7 @@ export interface CindyGhostManualHit {
   namespace?: string | null;
   path: string;
   section: string | null;
+  sectionLine?: number;
   line: number;
   snippet: string;
 }

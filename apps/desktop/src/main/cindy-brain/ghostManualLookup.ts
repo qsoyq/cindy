@@ -116,6 +116,7 @@ export async function searchManuals(ghosts: InstalledGhost[], request: CindyGhos
         const snippet = [before, matchedExcerpt, after].filter(Boolean).join('\n');
         ranked.push({ score: seen.size * 1000 + score, hit: { ghost_id: ghost.manifest.id,
           ...(ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(ghost)), path, section: heading.section,
+          ...(heading.section === null ? {} : { sectionLine: heading.line }),
           line: heading.line + best, snippet } });
         if (ranked.length >= keep + 128) {
           ranked.sort((left, right) => right.score - left.score);
@@ -139,6 +140,6 @@ export async function searchManuals(ghosts: InstalledGhost[], request: CindyGhos
   const manual = !hits.length && ghosts.length === 1 ? (ghosts[0]!.manifest.manual?.items ?? []).map(({ name, description }) => ({ name, description })) : [];
   return { ok: true, content: '', manual, hits, totalHits, ...(!hits.length && toc ? { toc } : {}), truncated: end < totalHits, ...(end < totalHits ? { nextOffset: end } : {}),
     message: (incomplete ? '部分手册不可读取或达到扫描上限。' : '') + (hits.length
-      ? '片段不是全文。以命中的 ghost_id、namespace（如有）、path、section（非空时）调用 ghost_manual 阅读完整条款；更多命中用 offset=nextOffset。'
+      ? '片段不是全文。以命中的 ghost_id、namespace（如有）、path 调用 ghost_manual 阅读完整条款；有 sectionLine 时优先用 section=":<sectionLine>" 精确回读章节。更多命中用 offset=nextOffset。'
       : '无匹配。换关键词，或用 ghost_list 查看当前会话可用插件。') };
 }
