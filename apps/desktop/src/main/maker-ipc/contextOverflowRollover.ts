@@ -422,23 +422,23 @@ export function errorContentToData(content: unknown): unknown {
   return content;
 }
 
-export function findLatestRebuildableError(
+function findLatestRebuildableErrorMessage(
   messages: OverflowSourceMessage[],
   allowPiPromptTimeout = true,
   allowCompanionCompactFailure = false,
   allowClaudeInvalidImage = false,
-): unknown | null {
+): { message: OverflowSourceMessage; data: unknown } | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (!message) continue;
     if (message.role === 'error') {
       const data = errorContentToData(message.content);
-      if (isContextOverflowErrorData(data)) return data;
-      if (allowPiPromptTimeout && isPiPromptRpcTimeoutError(data)) return data;
-      if (allowPiPromptTimeout && isPiRequestBodyRecoveryExhausted(data)) return data;
-      if (isOversizedHistoryErrorData(data)) return data;
-      if (allowCompanionCompactFailure && isCompanionCompactFailure(data)) return data;
-      if (allowClaudeInvalidImage && isClaudeInvalidImageError(data)) return data;
+      if (isContextOverflowErrorData(data)) return { message, data };
+      if (allowPiPromptTimeout && isPiPromptRpcTimeoutError(data)) return { message, data };
+      if (allowPiPromptTimeout && isPiRequestBodyRecoveryExhausted(data)) return { message, data };
+      if (isOversizedHistoryErrorData(data)) return { message, data };
+      if (allowCompanionCompactFailure && isCompanionCompactFailure(data)) return { message, data };
+      if (allowClaudeInvalidImage && isClaudeInvalidImageError(data)) return { message, data };
       return null;
     }
     if (message.role === 'assistant' && extractPlainText(message.content).trim().length > 0) {
@@ -446,6 +446,29 @@ export function findLatestRebuildableError(
     }
   }
   return null;
+}
+
+export function findLatestRebuildableError(
+  messages: OverflowSourceMessage[],
+  allowPiPromptTimeout = true,
+  allowCompanionCompactFailure = false,
+  allowClaudeInvalidImage = false,
+): unknown | null {
+  return findLatestRebuildableErrorMessage(
+    messages,
+    allowPiPromptTimeout,
+    allowCompanionCompactFailure,
+    allowClaudeInvalidImage,
+  )?.data ?? null;
+}
+
+function isHandledByRebuildMarker(
+  message: OverflowSourceMessage,
+  rebuilt: { createdAt?: number; rowid?: number } | null,
+): boolean {
+  if (rebuilt?.createdAt === undefined) return false;
+  return message.createdAt < rebuilt.createdAt || (message.createdAt === rebuilt.createdAt &&
+    (message.rowid ?? 0) <= (rebuilt.rowid ?? 0));
 }
 
 export interface ContextOverflowRolloverDeps {
@@ -1183,18 +1206,18 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (!sessionRow.sdkSessionId && !forcedHandoff) return false;
     const botChat = isBotChatContext(sessionRow);
     const source = await deps.listMessages(sessionId);
-    const lastError = findLatestRebuildableError(source, sessionRow.agentKind === 'pi', botChat, sessionRow.agentKind === 'cc');
-    let claudeInvalidImage = (!!freshInputClientId || userInitiatedRecovery)
-      && sessionRow.agentKind === 'cc' && isClaudeInvalidImageError(lastError);
-    if (claudeInvalidImage) {
-      const rebuilt = await deps.findLatestRebuildMeta(sessionId);
-      const error = source.findLast(message => message.role === 'error');
-      if (rebuilt?.createdAt !== undefined && error &&
-        (error.createdAt < rebuilt.createdAt || (error.createdAt === rebuilt.createdAt &&
-          (error.rowid ?? 0) <= (rebuilt.rowid ?? 0)))) {
-        claudeInvalidImage = false;
-      }
-    }
+    const latestRebuildableError = findLatestRebuildableErrorMessage(
+      source,
+      sessionRow.agentKind === 'pi',
+      botChat,
+      sessionRow.agentKind === 'cc',
+    );
+    const rebuildMeta = latestRebuildableError ? await deps.findLatestRebuildMeta(sessionId) : null;
+    const lastError = latestRebuildableError && !isHandledByRebuildMarker(latestRebuildableError.message, rebuildMeta)
+      ? latestRebuildableError.data
+      : null;
+    const claudeInvalidImage = (!!freshInputClientId || userInitiatedRecovery) &&
+      sessionRow.agentKind === 'cc' && isClaudeInvalidImageError(lastError);
     const liveUsage = live?.getUsageSnapshot?.();
     const hasLiveTokens =
       liveUsage !== undefined &&
