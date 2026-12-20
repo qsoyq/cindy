@@ -2031,6 +2031,25 @@ function isConfirmedSignedOutDefault(snapshot: StatusSnapshot | undefined): bool
   return !!snapshot && !snapshot.failed && snapshot.status?.state === 'signed-out' && !displayIdentity(snapshot.status);
 }
 
+const LOGIN_STATUS_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000] as const;
+
+async function confirmPluginEngineAccountStatus(
+  state: RuntimeState,
+  ref: PluginEngineProviderRef,
+  accountId: string,
+  login: LoginState,
+): Promise<StatusSnapshot> {
+  let confirmed = await readStatus(state, ref, accountId, true);
+  for (const delayMs of LOGIN_STATUS_RETRY_DELAYS_MS) {
+    if (confirmed.failed || confirmed.status?.state === 'signed-in' || login.cancelled) return confirmed;
+    await new Promise<void>(resolve => { setTimeout(resolve, delayMs); });
+    assertOwner(state);
+    if (login.cancelled) return confirmed;
+    confirmed = await readStatus(state, ref, accountId, true);
+  }
+  return confirmed;
+}
+
 async function runLogin(
   state: RuntimeState,
   ref: PluginEngineProviderRef,
@@ -2067,7 +2086,7 @@ async function runLogin(
         default: throw new Error('login_failed');
       }
     }
-    const confirmed = await readStatus(state, ref, accountId, true);
+    const confirmed = await confirmPluginEngineAccountStatus(state, ref, accountId, login);
     assertOwner(state);
     if (login.cancelled) throw new Error('login_cancelled');
     if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');

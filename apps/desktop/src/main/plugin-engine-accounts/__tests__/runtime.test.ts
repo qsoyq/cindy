@@ -1284,6 +1284,46 @@ describe('plugin engine account pool', () => {
     expect(after.accounts).toHaveLength(3);
   });
 
+  it('waits for Antigravity account status to settle after browser sign-in before adding the account', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const engine = '_root__cindy-antigravity-acp:agy';
+      const providerId = 'acp-plugin:' + engine;
+      h.harnesses = [{ ...h.harnesses[0]!, key: engine, ghostId: '_root__cindy-antigravity-acp', harnessId: 'agy',
+        accounts: { methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }] } }];
+      await updatePluginEnginePool(engine, pool => ({
+        ...pool, accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+      }));
+      const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      status.mockClear();
+      const firstStatus = Promise.withResolvers<void>();
+      status.mockImplementationOnce(async () => {
+        firstStatus.resolve();
+        return { state: 'signed-out' };
+      });
+      status.mockResolvedValueOnce({ state: 'signed-in', identity: { email: 'c@example.com' } });
+      const loginFinished = Promise.withResolvers<void>();
+      h.login.mockImplementationOnce(async () => {
+        loginFinished.resolve();
+        return { ok: true };
+      });
+
+      const adding = runPluginEngineAccountCommand({
+        action: 'add', providerId, loginKey: 'browser-login', methodId: 'oauth-personal',
+      });
+      await loginFinished.promise;
+      await firstStatus.promise;
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(250);
+      const added = await adding;
+
+      expect(added.accounts.map(account => account.identity)).toEqual(['c@example.com']);
+      expect(status.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hides the unused signed-out default placeholder when adding the first account, while showing real or uncertain defaults', async () => {
     h.files.clear();
     h.status.clear();
