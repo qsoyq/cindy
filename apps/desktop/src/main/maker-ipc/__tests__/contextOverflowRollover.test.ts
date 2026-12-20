@@ -2340,6 +2340,34 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it('does not replay an old encrypted-content failure but recovers a newer one', async () => {
+    const compactError =
+      'Error running remote compact task: { "type": "error", "error": { "code": "invalid_encrypted_content" } }';
+    const source = [
+      msg('user', '继续', 'u1', 1),
+      msg('error', compactError, 'e1', 2),
+    ];
+    const deps = makeDeps(source, 'codex');
+    deps.commitRebuild.mockImplementationOnce(async () => {
+      deps.findLatestRebuildMeta.mockResolvedValue({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u1',
+        createdAt: 3,
+        rowid: 3,
+      });
+    });
+
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(true);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+
+    source.push(msg('error', compactError, 'e2', 4));
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(2);
+  });
+
   it('rebuilds before send when Grok context is already over the real window', async () => {
     const deps = makeDeps([msg('user', '继续', 'u1'), msg('assistant', '好', 'a1')]);
     deps.getSessionRow.mockResolvedValue({
