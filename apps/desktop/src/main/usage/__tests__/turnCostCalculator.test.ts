@@ -986,6 +986,73 @@ describe('resolveTurnCost', () => {
 });
 
 describe('resolveClaudeTurnCostSinks', () => {
+  it('keeps a group-only report as one request', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta('group/auto-deepseek-v4-1-flash', { inputTokensDelta: 100 })],
+      {},
+      { ...PROVIDER_API, selectedModel: 'auto/deepseek-v4.1-flash' },
+      [{ id: 'request-1', model: 'group/auto-deepseek-v4-1-flash', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, complete: true }],
+      true,
+    );
+
+    expect(result.perModel).toMatchObject([
+      { model: 'group/auto-deepseek-v4-1-flash', deltas: { inputTokens: 100 } },
+    ]);
+  });
+
+  it('does not merge a request whose model IDs are identical', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta('auto/deepseek-v4.1-flash', { inputTokensDelta: 100 })],
+      {},
+      { ...PROVIDER_API, selectedModel: 'auto/deepseek-v4.1-flash' },
+      [{ id: 'request-1', model: 'auto/deepseek-v4.1-flash', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, complete: true }],
+      true,
+    );
+
+    expect(result.perModel).toMatchObject([
+      { model: 'auto/deepseek-v4.1-flash', deltas: { inputTokens: 100 } },
+    ]);
+  });
+
+  it('deduplicates only overlapping tokens across auto and routing-group IDs', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta('group/auto-deepseek-v4-1-flash', { inputTokensDelta: 100 }),
+        delta('auto/deepseek-v4.1-flash', { inputTokensDelta: 105 }),
+      ],
+      {},
+      { ...PROVIDER_API, selectedModel: 'auto/deepseek-v4.1-flash' },
+      [{ id: 'request-1', model: 'group/auto-deepseek-v4-1-flash', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, complete: true }],
+      true,
+    );
+
+    expect(result.perModel.map(item => [item.model, item.deltas.inputTokens])).toEqual([
+      ['group/auto-deepseek-v4-1-flash', 100],
+      ['auto/deepseek-v4.1-flash', 5],
+    ]);
+  });
+
+  it('keeps two independent requests when both model IDs have request segments', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta('group/auto-deepseek-v4-1-flash', { inputTokensDelta: 100 }),
+        delta('auto/deepseek-v4.1-flash', { inputTokensDelta: 100 }),
+      ],
+      {},
+      { ...PROVIDER_API, selectedModel: 'auto/deepseek-v4.1-flash' },
+      [
+        { id: 'request-1', model: 'group/auto-deepseek-v4-1-flash', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, complete: true },
+        { id: 'request-2', model: 'auto/deepseek-v4.1-flash', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, complete: true },
+      ],
+      true,
+    );
+
+    expect(result.perModel.map(item => [item.model, item.deltas.inputTokens])).toEqual([
+      ['group/auto-deepseek-v4-1-flash', 100],
+      ['auto/deepseek-v4.1-flash', 100],
+    ]);
+  });
+
   it('sums structured per-model money using one billing route', () => {
     const pricing = catalog(quote('claude-opus-4-8', 5, 25), quote('gpt-5.5', 2, 8));
     const result = resolveClaudeTurnCostSinks(
