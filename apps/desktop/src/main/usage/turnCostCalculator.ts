@@ -548,6 +548,55 @@ export interface ClaudeTurnCostResolution {
   perModel: ResolvedModelCost[];
 }
 
+type UsageScopeBucket = { all: TurnUsageSegment[]; priceable: TurnUsageSegment[] };
+type ObservedUsageScope = { main: UsageScopeBucket; subagent: UsageScopeBucket; unscoped: UsageScopeBucket };
+
+function routingModelIdentity(model: string): string | undefined {
+  const normalized = normalizeModelIdForPricing(model).toLowerCase();
+  if (!normalized.startsWith('auto/') && !normalized.startsWith('group/')) return undefined;
+  const withoutRoute = normalized.replace(/^(?:auto\/|group\/)/, '').replace(/^auto[-\/]/, '');
+  const identity = withoutRoute.replace(/[^a-z0-9]/g, '');
+  return identity || undefined;
+}
+
+function isSameRoutingRequest(
+  requestModel: string,
+  responseModel: string,
+  segments: readonly TurnUsageSegment[],
+): boolean {
+  if (segments.some(segment =>
+    normalizeModelIdForPricing(segment.requestModel) === requestModel &&
+    normalizeModelIdForPricing(segment.model) === responseModel,
+  )) return true;
+  const requestIdentity = routingModelIdentity(requestModel);
+  return requestIdentity !== undefined && requestIdentity === routingModelIdentity(responseModel);
+}
+
+function deduplicateRoutingAliasDelta(
+  cumulativeByModel: Map<string, ModelUsageDeltaEntry>,
+  selectedModel: string | undefined,
+  observedByModel: ReadonlyMap<string, ObservedUsageScope>,
+): void {
+  if (!selectedModel || observedByModel.has(selectedModel)) return;
+  const selectedDelta = cumulativeByModel.get(selectedModel);
+  if (!selectedDelta) return;
+  const candidates = [...observedByModel.entries()].filter(([model, observed]) => {
+    if (model === selectedModel || !cumulativeByModel.has(model)) return false;
+    const mainSegments = [...observed.main.all, ...observed.unscoped.all];
+    return mainSegments.length > 0 && isSameRoutingRequest(selectedModel, model, mainSegments);
+  });
+  if (candidates.length !== 1) return;
+  const [, observed] = candidates[0]!;
+  const observedTotals = sumTurnUsageSegments([...observed.main.all, ...observed.unscoped.all]);
+  cumulativeByModel.set(selectedModel, {
+    ...selectedDelta,
+    inputTokensDelta: Math.max(0, selectedDelta.inputTokensDelta - Math.min(selectedDelta.inputTokensDelta, observedTotals.inputTokens)),
+    outputTokensDelta: Math.max(0, selectedDelta.outputTokensDelta - Math.min(selectedDelta.outputTokensDelta, observedTotals.outputTokens)),
+    cacheReadTokensDelta: Math.max(0, selectedDelta.cacheReadTokensDelta - Math.min(selectedDelta.cacheReadTokensDelta, observedTotals.cacheReadTokens)),
+    cacheCreateTokensDelta: Math.max(0, selectedDelta.cacheCreateTokensDelta - Math.min(selectedDelta.cacheCreateTokensDelta, observedTotals.cacheCreateTokens)),
+  });
+}
+
 export function resolveClaudeTurnCostSinks(
   modelDeltas: ModelUsageDeltaEntry[],
   pricing: ModelPricingCatalog | null | undefined,
@@ -598,10 +647,9 @@ export function resolveClaudeTurnCostSinks(
           }));
         })()
       : (() => {
-          type ScopeBucket = { all: TurnUsageSegment[]; priceable: TurnUsageSegment[] };
           const observedByModel = new Map<
             string,
-            { main: ScopeBucket; subagent: ScopeBucket; unscoped: ScopeBucket }
+            ObservedUsageScope
           >();
           let hasExplicitClaudeMain = false;
           let hasExplicitClaudeSubagent = false;
@@ -627,6 +675,7 @@ export function resolveClaudeTurnCostSinks(
           const cumulativeByModel = new Map(
             modelDeltas.map((delta) => [normalizeModelIdForPricing(delta.model), delta]),
           );
+          deduplicateRoutingAliasDelta(cumulativeByModel, selectedModel, observedByModel);
           const models = new Set([...observedByModel.keys(), ...cumulativeByModel.keys()]);
           const hasSelectedModelInTurn = selectedModel !== undefined && models.has(selectedModel);
           const values: ScopedDelta[] = [];
