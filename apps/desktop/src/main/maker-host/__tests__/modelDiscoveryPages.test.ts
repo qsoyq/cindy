@@ -1,3 +1,4 @@
+import { mergeDiscoveredRuntimeModels } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
 import { collectModelDiscoveryPages, collectModelDiscoveryPagesWithStatus } from '../model-discovery-pages.js';
 
@@ -130,6 +131,55 @@ describe('model list pagination', () => {
     expect(result.models?.[2]?.discoveredMetadata?.mode).toBe('audio_speech');
     expect(result.models?.[3]?.discoveredMetadata?.mode).toBe('image_generation');
     expect(result.models?.[3]?.discoveredCost).toBeUndefined();
+  });
+
+  it.each([
+    { next: '?page=2' },
+    { links: { next: '?page=2&output_modalities=speech' } },
+    { next: '?output_modalities=image&output_modalities=text&page=2' },
+  ])('preserves saved image output when a link loses the OpenRouter filter: %j', async pagination => {
+    const ordinary = { data: [{
+      id: 'prism', architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    }] };
+    const read = vi.fn(async (url: string) => {
+      if (url === openRouter + '?output_modalities=speech') return { data: [] };
+      if (url === openRouter + '?output_modalities=image') return { data: [], ...pagination };
+      return ordinary;
+    });
+    const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, read);
+    const saved = mergeDiscoveredRuntimeModels([{
+      id: 'prism', name: 'Prism', discoveredMetadata: {
+        mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] },
+      },
+    }], result.models!, false, true);
+    expect(saved[0]?.discoveredMetadata).toMatchObject({
+      mode: 'image_generation', modalities: { output: ['text', 'image'] },
+    });
+    expect(result.complete).toBe(false);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows an OpenRouter image link that keeps the filter after the page number', async () => {
+    const next = '?page=2&output_modalities=image';
+    const read = vi.fn(async (url: string) => {
+      if (url.endsWith('=speech')) return { data: [] };
+      if (url.endsWith(next)) return { data: [{
+        id: 'pure', architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+      }] };
+      return { data: [], links: { next } };
+    });
+    const result = await collectModelDiscoveryPagesWithStatus({ data: ['ordinary'] }, openRouter, read);
+    expect(read).toHaveBeenLastCalledWith(openRouter + next);
+    expect(result).toMatchObject({ complete: true, models: [{ id: 'ordinary' }, { id: 'pure' }] });
+  });
+
+  it('continues image discovery after an incomplete OpenRouter speech link', async () => {
+    const read = vi.fn(async (url: string) => url.endsWith('=speech') ? { data: [], next: '?page=2' } : { data: [] });
+    const result = await collectModelDiscoveryPagesWithStatus({ data: ['ordinary'] }, openRouter, read);
+    expect(result.complete).toBe(false);
+    expect(read.mock.calls.map(([url]) => url)).toEqual([
+      openRouter + '?output_modalities=speech', openRouter + '?output_modalities=image',
+    ]);
   });
 
   it('keeps the ordinary and speech results when the image supplement fails', async () => {

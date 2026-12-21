@@ -79,6 +79,7 @@ export async function collectModelDiscoveryPagesWithStatus(
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
   const openRouterIds = isOpenRouterModelsUrl(endpoint) ? new Set<string>() : undefined;
+  const outputModalities = openRouterIds && origin.searchParams.getAll('output_modalities');
   const recordId = openRouterIds && ((id: string) => {
     if (openRouterIds.size < MAX_MODELS && id.trim()) openRouterIds.add(id);
   });
@@ -121,6 +122,11 @@ export async function collectModelDiscoveryPagesWithStatus(
       let resolved: URL;
       try { resolved = new URL(link, current); } catch { break; }
       if (resolved.origin !== origin.origin || resolved.pathname !== origin.pathname || resolved.username || resolved.password) break;
+      if (outputModalities?.length) {
+        const nextModalities = resolved.searchParams.getAll('output_modalities');
+        if (nextModalities.length !== outputModalities.length ||
+            outputModalities.some((value, index) => value !== nextModalities[index])) break;
+      }
       next.href = resolved.href;
     } else if (data.has_more === true || hasUnfollowedPagination(data, collected)) break;
     else { complete = true; break; }
