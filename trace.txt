@@ -1,0 +1,52 @@
+Android 16 API 36 arm64-v8a | app.cindy.test.pc23342 | mock Host, zero PCM, mock ASR
+The samples are playback calls and Android AudioTrack delivery, with no physical input or speaker recording.
+The observation window includes the microphone tap, Edit and at least one second after stop. Only mock computer IDs and isolated app playback events are shown.
+
+before-off | mock-mac | off | stop=1 | WAV play calls=1 | ExoPlayer init=1 | AudioTrack stops=1
+12-22 06:00:54.089  5216  5268 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+12-22 06:00:54.141  5216  5268 I ReactNativeJS: 'PC23342 end WAV call', 32422
+12-22 06:00:54.206  5216  5493 D AudioTrack: stop(16): called with 12128 frames delivered
+
+before-on | mock-mac | on | stop=1 | WAV play calls=1 | ExoPlayer init=1 | AudioTrack stops=1
+12-22 06:01:33.269  5216  5268 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+12-22 06:01:33.275  5216  5268 I ReactNativeJS: 'PC23342 end WAV call', 32422
+12-22 06:01:33.317  5216  5558 D AudioTrack: stop(17): called with 12128 frames delivered
+
+before-cold-off | mock-mac | off | stop=1 | WAV play calls=1 | ExoPlayer init=1 | AudioTrack stops=1
+12-22 06:01:46.321  5588  5624 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+12-22 06:01:46.376  5588  5624 I ReactNativeJS: 'PC23342 end WAV call', 32422
+12-22 06:01:46.437  5588  5759 D AudioTrack: stop(18): called with 12128 frames delivered
+
+after-cold-off | mock-mac | off | stop=1 | WAV play calls=0 | ExoPlayer init=0 | AudioTrack stops=0
+1797890631594 mock cindy-visual-mock-mac get-settings false 84
+12-22 06:03:53.142  5816  5857 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+
+after-on | mock-mac | on | stop=1 | WAV play calls=1 | ExoPlayer init=1 | AudioTrack stops=1
+1797890665252 mock cindy-visual-mock-mac get-settings true 83
+12-22 06:04:26.904  5816  5857 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+12-22 06:04:26.981  5816  5857 I ReactNativeJS: 'PC23342 end WAV call', 32422
+12-22 06:04:27.081  5816  6105 D AudioTrack: stop(19): called with 12128 frames delivered
+
+after-off | mock-mac | off | stop=1 | WAV play calls=0 | ExoPlayer init=0 | AudioTrack stops=0
+1797890681294 mock cindy-visual-mock-mac get-settings false 84
+12-22 06:04:42.901  5816  5857 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+
+after-default | mock-mac | missing | stop=1 | WAV play calls=1 | ExoPlayer init=1 | AudioTrack stops=1
+1797890684501 mock cindy-visual-mock-mac get-settings undefined 55
+12-22 06:04:46.086  5816  5857 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+12-22 06:04:46.096  5816  5857 I ReactNativeJS: 'PC23342 end WAV call', 32422
+12-22 06:04:46.125  5816  6180 D AudioTrack: stop(20): called with 12128 frames delivered
+
+after-win-on | mock-win | on | stop=1 | WAV play calls=1 | ExoPlayer init=1 | AudioTrack stops=1
+1797890707096 mock cindy-visual-mock-win get-settings true 83
+12-22 06:05:08.653  5816  5857 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-win'
+12-22 06:05:08.665  5816  5857 I ReactNativeJS: 'PC23342 end WAV call', 32422
+12-22 06:05:08.682  5816  6244 D AudioTrack: stop(21): called with 12128 frames delivered
+
+after-back-off | mock-mac | off | stop=1 | WAV play calls=0 | ExoPlayer init=0 | AudioTrack stops=0
+1797890720012 mock cindy-visual-mock-mac get-settings false 84
+12-22 06:05:21.859  5816  5857 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
+
+after-dark-off | mock-mac | off | stop=1 | WAV play calls=0 | ExoPlayer init=0 | AudioTrack stops=0
+1797890740266 mock cindy-visual-mock-mac get-settings false 84
+12-22 06:05:41.835  5816  5857 I ReactNativeJS: 'PC23342 stop callback', 'cindy-visual-mock-mac'
