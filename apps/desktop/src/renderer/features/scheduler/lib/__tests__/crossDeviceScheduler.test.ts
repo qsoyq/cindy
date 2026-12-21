@@ -260,6 +260,14 @@ describe('sanitizeDuplicateFormValues', () => {
 });
 
 describe('flattenVisualScheduleKeys', () => {
+  beforeEach(() => {
+    vi.stubGlobal('electronAPI', { platform: 'darwin' });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   const makeItem = (
     id: string,
     workingDir: string,
@@ -291,8 +299,40 @@ describe('flattenVisualScheduleKeys', () => {
     },
   });
 
+  it.each([false, true])('keeps expired dialogue schedules last (has runs: %s)', (hasRuns) => {
+    const items = [
+      makeItem('active', '', {
+        workspaceKind: 'dialogue', updatedAt: hasRuns ? 4 : 1, lastFiredAt: hasRuns ? 10 : undefined,
+      }),
+      makeItem('paused', '', {
+        workspaceKind: 'dialogue', status: 'paused', updatedAt: 2, lastFiredAt: hasRuns ? 20 : undefined,
+      }),
+      makeItem('expired', '', {
+        workspaceKind: 'dialogue', status: 'expired', updatedAt: 3, lastFiredAt: hasRuns ? 30 : undefined,
+      }),
+    ];
+    expect(flattenVisualScheduleKeys(items, false)).toEqual([
+      'local:paused', 'local:active', 'local:expired',
+    ]);
+  });
+
+  it('preserves source, run time and stable ties on each side of the expiry boundary', () => {
+    const items = [
+      makeItem('first', '/repo', { lastFiredAt: 10 }),
+      makeItem('second', '/repo', { lastFiredAt: 10, status: 'paused' }),
+      makeItem('recent', '/repo', { lastFiredAt: 20, status: 'paused' }),
+      makeItem('project', '/repo', { source: 'project' }),
+      makeItem('expired-old', '/repo', { status: 'expired', lastFiredAt: 30 }),
+      makeItem('expired-recent', '/repo', { status: 'expired', lastFiredAt: 40 }),
+      makeItem('expired-project', '/repo', { status: 'expired', source: 'project' }),
+    ];
+    expect(flattenVisualScheduleKeys(items, false)).toEqual([
+      'local:project', 'local:recent', 'local:first', 'local:second',
+      'local:expired-project', 'local:expired-recent', 'local:expired-old',
+    ]);
+  });
+
   it('matches TaskListPane grouped visual order instead of flat recency order', () => {
-    window.electronAPI = { platform: 'darwin' } as unknown as typeof window.electronAPI;
     const items = [
       makeItem('a-user', '/repos/a', { lastFiredAt: 300, source: 'user' }),
       makeItem('b-user', '/repos/b', { lastFiredAt: 200, source: 'user' }),
