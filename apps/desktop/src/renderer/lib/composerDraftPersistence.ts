@@ -206,14 +206,19 @@ function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: numbe
   }));
 }
 
-export function clearMigratedComposerDraft(ownerScopedKey: string, through: number, importedText?: JSONContent): void {
+export function clearMigratedComposerDraft(
+  ownerScopedKey: string,
+  through: number,
+  importedText?: JSONContent,
+  exactUpdatedAt = false,
+): void {
   const store = storage();
   if (!store) return;
   try {
     const key = storageKeyFor(ownerScopedKey);
     const raw = store.getItem(key);
     const draft = raw && parseStored(raw);
-    if (!draft || draft.updatedAt > through) return;
+    if (!draft || (exactUpdatedAt ? draft.updatedAt !== through : draft.updatedAt > through)) return;
     if (importedText && draft.updatedAt === through && JSON.stringify(draft.text) !== JSON.stringify(importedText)) return;
     store.removeItem(key);
   } catch {

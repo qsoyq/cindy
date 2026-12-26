@@ -4616,6 +4616,35 @@ describe('composerDraftSyncBridge', () => {
     expect(localMutate).toHaveBeenCalledTimes(mode === 'remount' ? 2 : 1);
   });
 
+  it.each(['original', 'edited', 'replaced', 'intermediate'] as const)(
+    'clears only the captured future legacy version while ownership is pending: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'pending-legacy-clear';
+      const key = ownerPrefix + sessionKey;
+      const futureAt = Date.now() + 60_000;
+      expect(writePersistedComposerDraft(key, plainTextToComposerDocument('original'), futureAt)).toBe(true);
+      const options = { isKnownLocalSession: () => false };
+      const first = createBridge(options);
+      const second = createBridge(options);
+      await first.hydrateOwner(ownerId, ownerPrefix);
+      await second.hydrateOwner(ownerId, ownerPrefix);
+      if (mode !== 'original') first.stageLocalTextEdit(sessionKey, plainTextToComposerDocument('first'));
+      if (mode === 'intermediate') first.stageLocalTextEdit(sessionKey, plainTextToComposerDocument('again'));
+      const replacement = plainTextToComposerDocument('second');
+      const replaced = mode === 'replaced' || mode === 'intermediate';
+      if (replaced) {
+        second.stageLocalTextEdit(sessionKey, replacement);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([{ sessionId: sessionKey, text: replacement, updatedAt: futureAt + 1 }]);
+      }
+      await first.pushClear(sessionKey);
+      expect(readPersistedComposerDrafts(ownerPrefix)).toEqual(
+        replaced ? [{ sessionId: sessionKey, text: replacement, updatedAt: futureAt + 1 }] : [],
+      );
+    },
+  );
+
   it.each(['local', 'remote', 'resolved-before-clear', 'newer'] as const)('retires deferred draft on clear: %s', async mode => {
     const sessionKey = 'late-owner';
     const text = plainTextToComposerDocument('discarded');

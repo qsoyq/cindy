@@ -427,6 +427,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const displayedRecoveryByKey = new Map<string, PersistedComposerDraft>();
   const failedLocalImports = new Map<string, PersistedComposerDraft>();
   interface PendingOwnershipDraft {
+    persistedLegacy?: PersistedComposerDraft;
     updatedAt: number;
     text?: JSONContent;
     textUpdatedAt?: number;
@@ -578,28 +579,30 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     sessionId: string,
     updatedAt: number,
     text?: JSONContent,
-  ): void {
-    const prev = map.get(sessionId);
-    const nextUpdatedAt = Math.max(prev?.updatedAt ?? 0, updatedAt);
-    if (text !== undefined) {
-      if (!prev || prev.textUpdatedAt === undefined || updatedAt >= prev.textUpdatedAt) {
-        map.set(sessionId, {
-          updatedAt: nextUpdatedAt,
-          text,
-          textUpdatedAt: Math.max(updatedAt, prev?.textUpdatedAt ?? 0),
-        });
-        return;
+  ): PendingOwnershipDraft {
+    const pending: PendingOwnershipDraft = map.get(sessionId) ?? { updatedAt };
+    pending.updatedAt = Math.max(pending.updatedAt, updatedAt);
+    if (pending.textUpdatedAt === undefined || updatedAt >= pending.textUpdatedAt) {
+      if (text !== undefined) {
+        pending.text = text;
+        pending.textUpdatedAt = updatedAt;
+      } else if (pending.textUpdatedAt !== updatedAt) {
+        delete pending.text;
+        delete pending.textUpdatedAt;
       }
     }
-    if (prev?.text !== undefined && prev.textUpdatedAt !== undefined && prev.textUpdatedAt >= updatedAt) {
-      map.set(sessionId, {
-        updatedAt: nextUpdatedAt,
-        text: prev.text,
-        textUpdatedAt: prev.textUpdatedAt,
-      });
-      return;
-    }
-    map.set(sessionId, { updatedAt: nextUpdatedAt });
+    map.set(sessionId, pending);
+    return pending;
+  }
+
+  function deferLegacyDraft(stored: PersistedComposerDraft, effective = stored): void {
+    const pending = recordPendingOwnership(
+      pendingLegacySessions,
+      stored.sessionId,
+      effective.updatedAt,
+      effective.updatedAt > stored.updatedAt ? effective.text : undefined,
+    );
+    pending.persistedLegacy = stored;
   }
 
   function isUntouchedHostText(
@@ -843,6 +846,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       pendingLegacy.text = doc;
       pendingLegacy.textUpdatedAt = updatedAt;
       legacyWritten = writePersistedComposerDraft(key, doc, updatedAt, !!composerDocumentToPlainText(doc).trim());
+      if (legacyWritten) pendingLegacy.persistedLegacy = { sessionId: localKey, text: doc, updatedAt };
     }
     const missingHostHandler = Boolean(
       pendingSnapshot ||
@@ -2033,7 +2037,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (resumed && !resumed.has(sessionId)) continue;
       if (!resumed && sessionId !== NEW_MAKER_DRAFT_KEY && !parseRemoteNewMakerDraftKey(sessionId) &&
           !adapter.resolveRemoteSessionDeviceId?.(sessionId) && adapter.isKnownLocalSession?.(sessionId) === false) {
-        recordPendingOwnership(pendingLegacySessions, sessionId, item.updatedAt);
+        deferLegacyDraft(item);
         continue;
       }
       legacy.set(sessionId, item);
@@ -2437,7 +2441,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ? { sessionId: item.sessionId, text: item.text, updatedAt: item.updatedAt }
           : surviving;
         if (missing) failedLocalImports.set(prefix + item.sessionId, effective);
-        else recordPendingOwnership(pendingLegacySessions, item.sessionId, effective.updatedAt, newerInMemory ? item.text : undefined);
+        else deferLegacyDraft(surviving, effective);
       }
       if (staleImport && pendingLegacySessions.size && captureLocalDraftOwner(ownerId)) {
         return refreshOwnerDrafts(ownerId, prefix, 'reconnect');
@@ -2514,7 +2518,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ? { sessionId: item.sessionId, text: item.text, updatedAt: item.updatedAt }
           : surviving;
         if (kind === 'missing-handler') failedLocalImports.set(prefix + item.sessionId, effective);
-        else recordPendingOwnership(pendingLegacySessions, item.sessionId, effective.updatedAt, newerInMemory ? item.text : undefined);
+        else deferLegacyDraft(surviving, effective);
       },
     };
   }
@@ -3780,10 +3784,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     const baseRevision = lastRevisionByKey.get(revKey);
     const clearedAt = Date.now();
-    const legacyAt = pendingLegacySessions.get(localKey)?.updatedAt;
+    const pendingLegacy = pendingLegacySessions.get(localKey);
     const deferred = pendingLegacySessions.delete(localKey);
     const replayAt = pendingReplaySessions.get(localKey)?.updatedAt;
-    const recoveryAt = Math.max(legacyAt ?? 0, replayAt ?? 0);
+    const recoveryAt = Math.max(pendingLegacy?.updatedAt ?? 0, replayAt ?? 0);
     pendingReplaySessions.delete(localKey);
     let pendingSnapshot = pendingRemoteSnapshots.get(localKey);
     if (target.kind === 'local' && !pendingSnapshot && (deferred || replayAt !== undefined)) {
@@ -3793,14 +3797,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const pendingClearAt = target.kind === 'local' && pendingSnapshot
       ? nextReplayTimestamp(clearedAt, pendingSnapshot.updatedAt, recoveryAt)
       : undefined;
-    const retireThrough = Math.max(clearedAt, pendingClearAt ?? pendingSnapshot?.updatedAt ?? 0, recoveryAt);
+    const stored = pendingLegacy?.persistedLegacy;
+    if (stored && stored.updatedAt > clearedAt) {
+      clearMigratedComposerDraft(key, stored.updatedAt, stored.text, true);
+    }
     const recovery = displayedRecoveryByKey.get(key) ?? initialReplayByKey.get(key) ?? restoredHostFallbacks.get(key);
-    let replayThrough = retireThrough;
+    let replayThrough = Math.max(clearedAt, pendingClearAt ?? pendingSnapshot?.updatedAt ?? 0, recoveryAt);
     if (recovery && recovery.updatedAt > clearedAt) {
       replayThrough = clearedAt;
       captureLocalComposerDraftStaging(key, recovery.text, recovery.updatedAt, true)?.();
       if (failedLocalImports.get(key) === recovery) {
-        clearMigratedComposerDraft(key, recovery.updatedAt, recovery.text);
+        clearMigratedComposerDraft(key, recovery.updatedAt, recovery.text, true);
         failedLocalImports.delete(key);
       }
     }
@@ -3812,7 +3819,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     restoredHostFallbacks.delete(key);
     initialReplayByKey.delete(key);
     displayedRecoveryByKey.delete(key);
-    if (target.kind === 'local' || deferred) retireHostPersistence(key, localKey, retireThrough, replayThrough);
+    if (target.kind === 'local' || deferred) retireHostPersistence(key, localKey, clearedAt, replayThrough);
     else updateMissingHostDraft(key, undefined, replayThrough);
     if (target.kind === 'local' && pendingSnapshot && pendingClearAt !== undefined) {
       const pendingClear: PersistedLocalComposerDraftPendingClear = {
