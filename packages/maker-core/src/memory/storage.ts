@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import matter from 'gray-matter';
+import { DEFAULT_SCHEMA, load, Type } from 'js-yaml';
 
 import {
   CURATED_MEMORY_TYPES,
@@ -888,10 +889,25 @@ function yamlDateToText(value: unknown): unknown {
   return value instanceof Date ? value.toISOString().replace(/T00:00:00\.000Z$/, '') : value;
 }
 
+const timestampTag = 'tag:yaml.org,2002:timestamp';
+const titleSchema = DEFAULT_SCHEMA.extend({
+  implicit: [new Type(timestampTag, { kind: 'scalar', resolve: () => false })],
+  explicit: [new Type(timestampTag, { kind: 'scalar' })],
+});
+
+function readDateTitle(source: string, date: Date): string {
+  try {
+    const data = load(source, { schema: titleSchema }) as { title?: unknown };
+    return typeof data?.title === 'string' ? data.title : date.toISOString();
+  } catch {
+    return date.toISOString();
+  }
+}
+
 function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
   let parsed: ReturnType<typeof matter>;
   try {
-    parsed = matter(raw);
+    parsed = matter(raw, { language: 'yaml' });
   } catch {
     throw new MemoryError('invalid-frontmatter', `${filenameForErr} frontmatter YAML 格式非法`);
   }
@@ -899,6 +915,9 @@ function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
   const data: Partial<MemoryFrontmatter> = Object.fromEntries(
     Object.entries(rawData).map(([key, value]) => [key, yamlDateToText(value)]),
   );
+  if (rawData.title instanceof Date && /^ya?ml$/i.test(parsed.language)) {
+    data.title = readDateTitle(parsed.matter, rawData.title);
+  }
   if (typeof data.title !== 'string' || !data.title || typeof data.description !== 'string' || !data.description || !isMemoryType(data.type)) {
     throw new MemoryError(
       'invalid-frontmatter',
@@ -947,7 +966,7 @@ export function findCoreHeading(body: string): { start: number; end: number; ind
       fence = marker[1];
       continue;
     }
-    const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
+    const heading = /^( {0,3})#[ \t](.+)$/.exec(line);
     const title = heading?.[2]?.trim();
     if (heading && title) {
       const start = match.index ?? 0;

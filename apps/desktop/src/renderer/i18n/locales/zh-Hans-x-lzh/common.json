@@ -4534,7 +4534,13 @@
         "downloadError": {
           "incomplete": "模型仓库之分片未全，请另择版本或模型。",
           "checksum": "所取模型卷校验未合，请再试。若仍未成，请另择版本。",
-          "unavailable": "此模型之卷讯暂不可得，请稍后再试，或另择模型。"
+          "unavailable": "此模型之卷讯暂不可得，请稍后再试，或另择模型。",
+          "network": "不能连 Hugging Face，请察网络或 Proxy 之设而再试。",
+          "timeout": "连 Hugging Face 逾时，请察网络或 Proxy 之设而再试。",
+          "forbidden": "此模型须 Hugging Face 授权，或已受限不得取，请另择模型。",
+          "notFound": "模型之卷不存，或已见删，请另择模型。",
+          "blocked": "所取之址为安全之策所阻，请察网络或 Proxy 之设而再试。",
+          "size": "模型卷之大小与目录所记不合，请另择模型或稍后再试。"
         },
         "progress": {
           "install": "方装 llama.cpp…",
@@ -6940,6 +6946,19 @@
       "toggleAria": "切换次讯之输入建议"
     },
     "collaboration": {
+      "rotation": {
+        "title": "同伴主聊轮换",
+        "hint": "空闲达标后更新模型上下文，保留历史。强制上限免等待。Token 留空即关闭。",
+        "softMessages": "普通消息数",
+        "hardMessages": "强制消息数",
+        "softBytes": "普通字节数",
+        "hardBytes": "强制字节数",
+        "idleMinutes": "空闲时间（分钟）",
+        "intervalMinutes": "检查间隔（分钟）",
+        "contextTokens": "当前上下文 Token",
+        "invalid": "请输入正整数，强制上限不得低于普通上限，检查间隔最多 35791 分钟。",
+        "reset": "重置主聊轮换"
+      },
       "loading": "方载协同之设…",
       "title": "协同",
       "remoteWorkerModel": "远端 Worker 常用模型",
