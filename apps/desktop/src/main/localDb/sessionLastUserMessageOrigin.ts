@@ -1,3 +1,4 @@
+import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { sql } from 'drizzle-orm';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
@@ -15,6 +16,7 @@ export const lastUserMessageOriginSql = sql<string | null>`(
     AND tail.role IN ('user', 'ask_user', 'plan_review')
     AND tail.role = 'user'
     AND tail.rewind_at IS NULL
+    AND substr(COALESCE(tail.client_id, ''), 1, ${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX.length}) <> ${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}
     AND tail.created_at <= CASE
       WHEN ${OUTER_LAST_TURN_INBOX_POLICY_SQL} = 'silent'
         AND ${OUTER_LAST_ACTIVITY_AT_SQL} IS NOT NULL

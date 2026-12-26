@@ -78,6 +78,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
+    commitSessionTurnInboxPolicyReset: () => {},
   };
   const body = [
     segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),

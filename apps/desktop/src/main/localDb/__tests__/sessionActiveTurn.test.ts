@@ -654,6 +654,84 @@ describe('sessionActiveTurn', () => {
     expect(isTeammateInboxTask({ ...session, lastUserMessageOrigin: 'scheduler' })).toBe(true);
   });
 
+  it('restores lastTurnInboxPolicy and manual provenance when a pending scheduled turn rolls back before dispatch', async () => {
+    const {
+      clearSessionTurnInboxPolicyForPendingTurn,
+      commitSessionTurnInboxPolicyReset,
+      recordSessionTurnInboxPolicy,
+      rollbackSessionTurnInboxPolicyForPendingTurn,
+      setOnSessionTurnEndedPersisted,
+    } = await import('../sessionActiveTurn.js');
+    const { lastUserMessageOriginSql } = await import('../sessionLastUserMessageOrigin.js');
+    const { sessions } = await import('../schema.js');
+    const { eq } = await import('drizzle-orm');
+    const { isTeammateInboxTask, parseTurnInboxPolicy, taskInboxSection } =
+      await import('@cindy/maker-shared/live-task-priority');
+    const client = createTestDbClient();
+    const teammateDir = '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace';
+    await client.exec(
+      `INSERT INTO sessions (id, source, status, last_activity_at, inbox_handled_at, last_turn_inbox_policy, created_at, updated_at)
+       VALUES ('s-rollback', 'scheduler', 'active', 2000, NULL, 'silent', 100, 2000)`,
+    );
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+       VALUES ('u-manual', 'u-manual', 's-rollback', 'user', 'follow up', ?, 1000)`,
+      [JSON.stringify({ origin: { kind: 'desktop' } })],
+    );
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+       VALUES ('u-silent', 'u-silent', 's-rollback', 'user', 'scheduled check', ?, 3000)`,
+      [JSON.stringify({ origin: { kind: 'scheduler' } })],
+    );
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    await clearSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-next');
+    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: null, lastUserMessageOrigin: 'scheduler' });
+
+    const restored = await rollbackSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-next');
+    expect(restored).toBe(true);
+    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: 'silent', lastUserMessageOrigin: 'desktop' });
+
+    const [fresh] = await client.drizzle
+      .select({
+        lastTurnInboxPolicy: sessions.lastTurnInboxPolicy,
+        lastUserMessageOrigin: lastUserMessageOriginSql,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, 's-rollback'))
+      .limit(1);
+    expect(fresh).toEqual({ lastTurnInboxPolicy: 'silent', lastUserMessageOrigin: 'desktop' });
+    const session = {
+      source: 'scheduler',
+      workingDir: teammateDir,
+      lastUserMessageOrigin: fresh!.lastUserMessageOrigin,
+    };
+    expect(isTeammateInboxTask(session)).toBe(false);
+    expect(taskInboxSection({
+      status: 'active',
+      userSendAt: new Date(1000).toISOString(),
+      lastActivityAt: new Date(2000).toISOString(),
+      inboxHandledAt: null,
+      lastTurnInboxPolicy: parseTurnInboxPolicy(fresh!.lastTurnInboxPolicy),
+    }, { running: false, waiting: false, teammate: isTeammateInboxTask(session) }, 4000)).toBe('inbox');
+
+    await clearSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-dispatched');
+    commitSessionTurnInboxPolicyReset('s-rollback', 'sched-dispatched');
+    await expect(rollbackSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-dispatched')).resolves.toBe(false);
+    expect((await client.queryOne<{ p: string | null }>(
+      'SELECT last_turn_inbox_policy AS p FROM sessions WHERE id = ?', ['s-rollback'],
+    ))?.p).toBeNull();
+
+    await recordSessionTurnInboxPolicy('s-rollback', 'silent');
+    const clearPending = clearSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-fast-cancel');
+    const fastRollback = rollbackSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-fast-cancel');
+    await Promise.all([clearPending, fastRollback]);
+    expect((await client.queryOne<{ p: string | null }>(
+      'SELECT last_turn_inbox_policy AS p FROM sessions WHERE id = ?', ['s-rollback'],
+    ))?.p).toBe('silent');
+  });
+
   it('freezes the notify context before an async barrier settles', async () => {
     const { markSessionTurnEndedAfterBarrier, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');

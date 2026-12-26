@@ -222,6 +222,88 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
   }, durable);
 }
 
+interface PendingInboxPolicyReset {
+  clientId: string;
+  db: ReturnType<typeof captureMarkerDb>;
+  previousPolicy: TurnInboxPolicy | null;
+  cleared: boolean;
+  committed: boolean;
+  rolledBack: boolean;
+}
+const pendingInboxPolicyResets = new Map<string, PendingInboxPolicyReset>();
+
+function invalidatePendingInboxPolicyReset(sessionId: string): void {
+  const existing = pendingInboxPolicyResets.get(sessionId);
+  if (!existing) return;
+  existing.committed = true;
+  pendingInboxPolicyResets.delete(sessionId);
+}
+
+export function clearSessionTurnInboxPolicyForPendingTurn(sessionId: string, clientId: string): Promise<void> {
+  if (_quitFrozen) return Promise.resolve();
+  invalidatePendingInboxPolicyReset(sessionId);
+  const db = captureMarkerDb();
+  const notifyContext = captureTurnEndedPersistedContext();
+  const entry: PendingInboxPolicyReset = {
+    clientId,
+    db,
+    previousPolicy: null,
+    cleared: false,
+    committed: false,
+    rolledBack: false,
+  };
+  pendingInboxPolicyResets.set(sessionId, entry);
+  return chainWrite(sessionId, async () => {
+    if (entry.rolledBack || !db || _quitFrozen) {
+      if (pendingInboxPolicyResets.get(sessionId) === entry) pendingInboxPolicyResets.delete(sessionId);
+      return;
+    }
+    try {
+      const [current] = await db.select({ lastTurnInboxPolicy: sessions.lastTurnInboxPolicy })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      entry.previousPolicy = parseTurnInboxPolicy(current?.lastTurnInboxPolicy);
+    } catch (err) {
+      log.warn('read turn inbox policy before reset failed', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    if (entry.rolledBack) {
+      if (pendingInboxPolicyResets.get(sessionId) === entry) pendingInboxPolicyResets.delete(sessionId);
+      return;
+    }
+    entry.cleared = await writeTurnInboxPolicy(sessionId, null, db, notifyContext);
+    if (entry.committed && pendingInboxPolicyResets.get(sessionId) === entry) {
+      pendingInboxPolicyResets.delete(sessionId);
+    }
+  });
+}
+
+export function commitSessionTurnInboxPolicyReset(sessionId: string, clientId: string): void {
+  const entry = pendingInboxPolicyResets.get(sessionId);
+  if (!entry || entry.clientId !== clientId) return;
+  entry.committed = true;
+  pendingInboxPolicyResets.delete(sessionId);
+}
+
+export function rollbackSessionTurnInboxPolicyForPendingTurn(sessionId: string, clientId: string): Promise<boolean> {
+  const entry = pendingInboxPolicyResets.get(sessionId);
+  if (!entry || entry.clientId !== clientId || entry.committed) return Promise.resolve(false);
+  entry.rolledBack = true;
+  pendingInboxPolicyResets.delete(sessionId);
+  if (_quitFrozen) return Promise.resolve(false);
+  const notifyContext = captureTurnEndedPersistedContext();
+  let restored = false;
+  return chainWrite(sessionId, async () => {
+    if (!entry.cleared || entry.previousPolicy === null || _quitFrozen || !entry.db || captureMarkerDb() !== entry.db) {
+      return;
+    }
+    restored = await writeTurnInboxPolicy(sessionId, entry.previousPolicy, entry.db, notifyContext);
+  }).then(() => restored);
+}
+
 export function recordSessionTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null): Promise<void> {
   return queueTurnInboxPolicy(sessionId, policy);
 }
@@ -231,17 +313,20 @@ export function recordSessionTurnDeliveredElsewhere(sessionId: string, handledAt
 }
 
 function queueTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null, handledAt?: number): Promise<void> {
+  invalidatePendingInboxPolicyReset(sessionId);
   if (_quitFrozen) return Promise.resolve();
   const db = captureMarkerDb();
   const notifyContext = captureTurnEndedPersistedContext();
-  return chainWrite(sessionId, () => writeTurnInboxPolicy(sessionId, policy, db, notifyContext, handledAt));
+  return chainWrite(sessionId, async () => {
+    await writeTurnInboxPolicy(sessionId, policy, db, notifyContext, handledAt);
+  });
 }
 
 async function writeTurnInboxPolicy(
   sessionId: string, policy: TurnInboxPolicy | null, db: ReturnType<typeof captureMarkerDb>, notifyContext: unknown,
   handledAt?: number,
-): Promise<void> {
-  if (!db) return;
+): Promise<boolean> {
+  if (!db) return false;
   try {
     const [updated] = await db.update(sessions)
       .set({ lastTurnInboxPolicy: policy, ...(handledAt === undefined ? {} : { inboxHandledAt: handledAt }) })
@@ -254,17 +339,21 @@ async function writeTurnInboxPolicy(
         lastUserMessageOrigin: lastUserMessageOriginSql,
       })
       .all();
-    if (!updated || !_onTurnEndedPersisted) return;
-    _onTurnEndedPersisted(sessionId, {
-      lastTurnInboxPolicy: policy,
-      ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
-      ...(updated.source === 'scheduler' ? { lastUserMessageOrigin: updated.lastUserMessageOrigin ?? null } : {}),
-    }, notifyContext);
+    if (!updated) return false;
+    if (_onTurnEndedPersisted) {
+      _onTurnEndedPersisted(sessionId, {
+        lastTurnInboxPolicy: policy,
+        ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
+        ...(updated.source === 'scheduler' ? { lastUserMessageOrigin: updated.lastUserMessageOrigin ?? null } : {}),
+      }, notifyContext);
+    }
+    return true;
   } catch (err) {
     log.warn('record turn inbox policy failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
@@ -868,6 +957,7 @@ function summarizeRecoveryContent(raw: string): string {
 export function _resetSessionActiveTurnStateForTests(): void {
   _writeChains.clear();
   _notificationTurns.clear();
+  pendingInboxPolicyResets.clear();
   clearSilentContinuationMarkers();
   _notificationTurnSequence = 0;
   _quitFrozen = false;

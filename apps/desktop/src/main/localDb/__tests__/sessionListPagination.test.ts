@@ -41,19 +41,30 @@ it('projects the latest user message origin for inbox classification', async () 
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
-    sqlite.exec("INSERT INTO sessions (id,status,source,updated_at,created_at) VALUES ('scheduler','active','scheduler',2,1)");
+    sqlite.exec("INSERT INTO sessions (id,status,source,updated_at,created_at) VALUES ('scheduler','active','scheduler',2,1), ('scheduler-bg','active','scheduler',2,1)");
     sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
       .run('input', 'input', 'scheduler', 'user', 'continue', JSON.stringify({ origin: { kind: 'orca' } }), 2);
     sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
       .run('auto-resume', 'auto-resume', 'scheduler', 'user', 'continue', JSON.stringify({ autoResume: true }), 3);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('sched-input', 'sched-input', 'scheduler-bg', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 2);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('bg-wake', 'remote-exec-bg:job-1', 'scheduler-bg', 'user', '[UI_ACTION_TRIGGER]Background command exited', null, 3);
     sqlite.exec("INSERT INTO sessions (id,status,source,project_dir,updated_at,created_at) VALUES ('single-read','archived','scheduler','/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',4,1), ('malformed','archived','desktop',NULL,4,1)");
     sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
       .run('single-message', 'single-message', 'single-read', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 4);
     sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('single-bg-wake', 'remote-exec-bg:job-2', 'single-read', 'user', '[UI_ACTION_TRIGGER]Background command exited', null, 5);
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
       .run('malformed-message', 'malformed-message', 'malformed', 'user', 'continue', '{', 4);
     const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
-    const [row] = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
-    expect(projectSessionReadResult(flattenSessionReadRow(row)).lastUserMessageOrigin).toBe('orca');
+    const activeRows = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
+    const activeOrigins = new Map(activeRows.map(row => {
+      const projected = projectSessionReadResult(flattenSessionReadRow(row));
+      return [projected.id, projected.lastUserMessageOrigin];
+    }));
+    expect(activeOrigins.get('scheduler')).toBe('orca');
+    expect(activeOrigins.get('scheduler-bg')).toBe('scheduler');
     const taskRows = await queryVisibleTaskInboxRows(db, {
       status: 'archived',
       includeContent: false,

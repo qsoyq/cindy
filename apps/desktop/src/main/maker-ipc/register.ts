@@ -1202,7 +1202,9 @@ import {
 } from './piIdleReleaseWatcher.js';
 import {
   ackSessionTurnEndedDurable,
+  clearSessionTurnInboxPolicyForPendingTurn,
   clearSilentContinuationMarkers,
+  commitSessionTurnInboxPolicyReset,
   hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
   listInterruptedPendingRows,
@@ -1210,6 +1212,7 @@ import {
   markSessionTurnEndedDurable,
   recordSessionTurnDeliveredElsewhere,
   recordSessionTurnInboxPolicy,
+  rollbackSessionTurnInboxPolicyForPendingTurn,
 } from '../localDb/sessionActiveTurn.js';
 import {
   assertDesktopSendDispatched,
@@ -26991,9 +26994,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     createUserMessage: createUserMessageDurably,
     rewindPersistedUserMessageAfterClear: (sessionId, clientId, options) =>
-      enqueueDurableWrite(`user-rewind:${sessionId}:${clientId}`, () =>
-        rewindPersistedUserMessageAfterClear(sessionId, clientId, options),
-      ),
+      enqueueDurableWrite(`user-rewind:${sessionId}:${clientId}`, async () => {
+        await rewindPersistedUserMessageAfterClear(sessionId, clientId, options);
+        if (await rollbackSessionTurnInboxPolicyForPendingTurn(sessionId, clientId)) {
+          await refreshLastUserMessageOriginInDb(sessionId);
+        }
+      }),
     resolveSessionReferences,
     refreshAgentReferencesBeforeDispatch: async (item) => {
       const refreshed = await hydrateQueuedAgentReferences(item, {
@@ -27049,7 +27055,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         preserveExistingForAutoResume: item.autoResume === true,
         queuedInput: restoredFromSnapshot ? undefined : item,
       });
-      if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(sessionId, null);
       try {
         await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
           schedulerQueueBridgeHolder?.recoverySourceClientId(sessionId, item));
@@ -27066,6 +27071,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (pluginTaskSession && pluginTaskServiceForCurrentOwner) {
         await pluginTaskServiceForCurrentOwner().accept(sessionId, item, { instanceId: pluginTaskSession.instanceId, generation: pluginTaskSession.getTurnGeneration() });
       }
+      if (item.silent !== true && item.autoResume !== true) {
+        void clearSessionTurnInboxPolicyForPendingTurn(sessionId, item.clientId);
+      }
     },
     onUserMessagePersisting: (sessionId, item) => {
       markQueuedAttachmentPersistenceStarted(sessionId, item.clientId);
@@ -27081,6 +27089,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
+      commitSessionTurnInboxPolicyReset(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -27370,6 +27379,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       gitSnapshotCoordinator?.onTurnAbort(sessionId);
     },
     onUndispatchedUserTurn: (sessionId, item, disposition) => {
+      if (disposition === 'cancelled') {
+        void rollbackSessionTurnInboxPolicyForPendingTurn(sessionId, item.clientId).then((restored) => {
+          if (restored) void refreshLastUserMessageOriginInDb(sessionId);
+        });
+      }
       welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       publishUiTurnUndispatched(sessionId, item.clientId);
       clearPendingTurnChangeSets(sessionId);
