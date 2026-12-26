@@ -10304,4 +10304,151 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    'type-and-clear',
+    'type-push-and-clear',
+    'direct-clear',
+    'clear-with-other-window-replacement',
+  ] as const)(
+    'retains startup replay tracking after transient initial list failure for exact retirement: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `transient-list-future-replay-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const futureAt = Date.now() + 60_000;
+      const startupReplay = plainTextToComposerDocument('future startup replay');
+      const replacementReplay = plainTextToComposerDocument('other window future replay');
+      const editedDoc = plainTextToComposerDocument('local edit after transient failure');
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: startupReplay,
+        updatedAt: futureAt,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      localList.mockRejectedValueOnce(new Error('temporary host list error'));
+      const options = { isKnownLocalSession: (sid: string) => sid === sessionKey };
+      const bridge = createBridge(options);
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      expect(activeText.get(sessionKey)).toBeUndefined();
+
+      if (mode === 'clear-with-other-window-replacement') {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1,
+          text: replacementReplay,
+          updatedAt: futureAt,
+          missingHostHandler: true,
+        })).toBe(true);
+      }
+
+      if (mode !== 'direct-clear') {
+        activeText.set(sessionKey, editedDoc);
+        bridge.stageLocalTextEdit(sessionKey, editedDoc);
+      }
+
+      if (mode === 'type-push-and-clear') {
+        localMutate.mockResolvedValueOnce({
+          applied: true,
+          revision: 2,
+          draft: {
+            sessionKey,
+            text: 'local edit after transient failure',
+            richDoc: editedDoc,
+            richDocText: 'local edit after transient failure',
+            attachments: [],
+            revision: 2,
+            updatedAt: Date.now(),
+          },
+        });
+        await bridge.pushText(sessionKey, editedDoc);
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      }
+
+      const clearedAt = Date.now();
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 3,
+        draft: null,
+        clearedAt,
+      });
+      activeText.delete(sessionKey);
+      await bridge.pushClear(sessionKey, 'manual');
+
+      if (mode === 'clear-with-other-window-replacement') {
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([
+          { sessionId: sessionKey, text: replacementReplay, updatedAt: futureAt },
+        ]);
+      } else {
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      }
+
+      bridge.resetForTest();
+      activeText.clear();
+      localList.mockResolvedValueOnce({
+        revision: 3,
+        drafts: [],
+        clearedBySessionKey: { [sessionKey]: clearedAt },
+      });
+      await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+
+      if (mode === 'clear-with-other-window-replacement') {
+        expect(activeText.get(sessionKey)).toEqual(replacementReplay);
+      } else {
+        expect(activeText.get(sessionKey)).toBeUndefined();
+      }
+    },
+  );
+
+  it('retires both displayed failed legacy import and older future-dated startup replay on clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'clear-failed-legacy-and-older-future-replay';
+    const key = ownerPrefix + sessionKey;
+    const replayAt = Date.now() + 60_000;
+    const legacyAt = replayAt + 10_000;
+    const replayDoc = plainTextToComposerDocument('older future replay');
+    const legacyDoc = plainTextToComposerDocument('newer future legacy');
+    expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+      v: 1,
+      text: replayDoc,
+      updatedAt: replayAt,
+      missingHostHandler: true,
+    })).toBe(true);
+    expect(writePersistedComposerDraft(key, legacyDoc, legacyAt)).toBe(true);
+
+    localMutate.mockRejectedValueOnce(new Error("No handler registered for 'composer-draft:mutate'"));
+    localList.mockRejectedValueOnce(new Error("No handler registered for 'composer-draft:list'"));
+
+    const options = { isKnownLocalSession: (sid: string) => sid === sessionKey };
+    const bridge = createBridge(options);
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer future legacy');
+
+    const clearedAt = Date.now();
+    localMutate.mockResolvedValueOnce({
+      applied: true,
+      revision: 2,
+      draft: null,
+      clearedAt,
+    });
+    activeText.delete(sessionKey);
+    await bridge.pushClear(sessionKey, 'manual');
+
+    expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+    expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+
+    bridge.resetForTest();
+    activeText.clear();
+    localList.mockResolvedValueOnce({
+      revision: 2,
+      drafts: [],
+      clearedBySessionKey: { [sessionKey]: clearedAt },
+    });
+    await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toBeUndefined();
+  });
 });
