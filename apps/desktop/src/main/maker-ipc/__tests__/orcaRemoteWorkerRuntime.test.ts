@@ -406,6 +406,48 @@ describe('remote Worker device polling', () => {
     }
   });
 
+  it.each(['rejected', 'accepted', 'unknown', 'replaced'] as const)(
+    'handles a report in flight across a device change: %s', async outcome => {
+      const { runtime, deps, state } = setupPolling();
+      try {
+        runtime.track({ ...ref, pendingReport });
+        await runtime.runReportDelivery(ref.proxySessionId, ['c-1'], async (_id, reject) => {
+          runtime.track({
+            ...ref, deviceId: other.deviceId, pendingReport,
+            workerId: outcome === 'replaced' ? other.workerId : ref.workerId,
+          });
+          if (outcome === 'unknown') {
+            await runtime.pollNow();
+            expect(deps.readLeadReportReceipt).not.toHaveBeenCalled();
+          }
+          if (outcome === 'rejected') reject();
+          return outcome === 'accepted' || outcome === 'replaced';
+        }, Boolean);
+        if (outcome === 'accepted') {
+          expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(false);
+          expect(deps.saveReport).toHaveBeenLastCalledWith(ref.workerId, null, undefined, true);
+        } else if (outcome === 'replaced') {
+          expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(true);
+          expect(deps.saveReport).toHaveBeenCalledTimes(1);
+        } else {
+          state.running = false;
+          state.receipts['c-1'] = 'accepted';
+          state.assistant = { id: 'reply', content: 'Finished' };
+          await runtime.pollNow();
+          if (outcome === 'rejected') {
+            expect(deps.saveReport).toHaveBeenNthCalledWith(2, ref.workerId, pendingReport, undefined);
+            expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'Finished' });
+          } else {
+            expect(deps.onTurnEnded).not.toHaveBeenCalled();
+            expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(true);
+          }
+        }
+      } finally {
+        runtime.stop();
+      }
+    },
+  );
+
   it('keeps the outstanding Lead receipt across a device change and settles it once', async () => {
     const { runtime, deps } = setupPolling();
     try {
