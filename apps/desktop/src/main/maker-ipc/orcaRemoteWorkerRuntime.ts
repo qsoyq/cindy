@@ -756,6 +756,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       clearTimer(device);
       schedule(device.deviceId);
     }
+    if (state.inTurn) deps.onWorkerStateChanged(state.ref.leadSessionId);
   }
 
   function withReportLock<T>(state: WorkerState, task: () => Promise<T>): Promise<T> {
@@ -978,6 +979,11 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
 
     workingDir(proxySessionId: string): string | null {
       return workers.get(proxySessionId)?.workingDir ?? null;
+    },
+
+    runningLeadSessionIds(): string[] {
+      return [...workers.values()].flatMap(({ inTurn, ref }) =>
+        inTurn && devices.get(ref.deviceId)?.reachable !== false ? [ref.leadSessionId] : []);
     },
 
     isReachable(proxySessionId: string): boolean {
