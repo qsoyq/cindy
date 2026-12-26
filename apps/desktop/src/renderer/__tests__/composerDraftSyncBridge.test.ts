@@ -9832,12 +9832,16 @@ describe('composerDraftSyncBridge', () => {
     expect(writePersistedComposerDraft(key, plainTextToComposerDocument('legacy'), now - 1000)).toBe(true);
     const snapshot = {
       v: 1 as const, deviceId: 'mac-mini', sessionKey, revision: 2, dirtyText: true,
-      text: plainTextToComposerDocument('offline text'), updatedAt: mode === 'newer' ? now + 60_000 : now - 2000,
+      text: plainTextToComposerDocument('offline text'), updatedAt: now - 2000,
     };
     expect(writePersistedRemoteComposerDraft(key, snapshot)).toBe(true);
     localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
     const bridge = createBridge({ isKnownLocalSession: () => false });
     await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const newerSnapshot = mode === 'newer'
+      ? { ...snapshot, text: plainTextToComposerDocument('other window newer text'), updatedAt: now + 60_000 }
+      : undefined;
+    if (newerSnapshot) expect(writePersistedRemoteComposerDraft(key, newerSnapshot)).toBe(true);
     const empty = { type: 'doc', content: Array.from({ length: 12 }, () => ({ type: 'paragraph' })) };
     activeText.set(sessionKey, empty);
     const setItem = Storage.prototype.setItem;
@@ -9858,7 +9862,7 @@ describe('composerDraftSyncBridge', () => {
     expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
     const stored = readPersistedRemoteComposerDrafts(ownerPrefix);
     if (mode === 'full') expect(stored).toEqual([]);
-    else if (mode === 'newer') expect(stored).toEqual([{ localKey: sessionKey, snapshot }]);
+    else if (mode === 'newer') expect(stored).toEqual([{ localKey: sessionKey, snapshot: newerSnapshot }]);
     else expect(stored).toMatchObject([{ snapshot: { text: null, dirtyText: true, revision: 2 } }]);
   });
 
@@ -10129,6 +10133,174 @@ describe('composerDraftSyncBridge', () => {
         expect(setTextCalls).toHaveLength(0);
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer host text');
         expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      }
+    },
+  );
+
+  it.each(['legacy', 'replay'] as const)(
+    'seeds pending edit timestamps from skipped future remote snapshots: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `skipped-remote-floor-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const olderAt = Date.now() - 10_000;
+      const futureSnapshotAt = Date.now() + 60_000;
+      const oldLocalDoc = plainTextToComposerDocument('older pending draft');
+      const oldRemoteDoc = plainTextToComposerDocument('stale future remote snapshot');
+
+      if (mode === 'legacy') {
+        expect(writePersistedComposerDraft(key, oldLocalDoc, olderAt)).toBe(true);
+      } else {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1,
+          text: oldLocalDoc,
+          updatedAt: olderAt,
+          missingHostHandler: true,
+        })).toBe(true);
+      }
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: 'mac-mini',
+        sessionKey,
+        text: oldRemoteDoc,
+        dirtyText: true,
+        revision: 2,
+        updatedAt: futureSnapshotAt,
+      })).toBe(true);
+
+      localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+      let resolvedRemoteDevice: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+      });
+
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      const editedDoc = plainTextToComposerDocument('fresh edit after skipped future snapshot');
+      activeText.set(sessionKey, editedDoc);
+      bridge.stageLocalTextEdit(sessionKey, editedDoc);
+
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 2,
+        draft: {
+          sessionKey,
+          text: 'fresh edit after skipped future snapshot',
+          richDoc: editedDoc,
+          richDocText: 'fresh edit after skipped future snapshot',
+          attachments: [],
+          revision: 2,
+          updatedAt: Date.now(),
+        },
+      });
+      await bridge.pushText(sessionKey, editedDoc);
+
+      resolvedRemoteDevice = 'mac-mini';
+      bridge.resumeLegacyDrafts();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const mutations: ComposerDraftMutation[] = [];
+      let currentRemote: ComposerDraftRecord = {
+        sessionKey,
+        text: 'remote server prior text',
+        richDoc: plainTextToComposerDocument('remote server prior text'),
+        richDocText: 'remote server prior text',
+        attachments: [],
+        revision: 2,
+        updatedAt: olderAt,
+      };
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as ComposerDraftMutation;
+          mutations.push(mutation);
+          if (mutation.op === 'setText') {
+            currentRemote = {
+              ...currentRemote,
+              text: mutation.text,
+              richDoc: mutation.richDoc,
+              richDocText: mutation.text,
+              revision: 3,
+              updatedAt: mutation.updatedAt ?? Date.now(),
+            };
+            return { applied: true, revision: 3, draft: currentRemote };
+          }
+        }
+        return { sessionKey, revision: currentRemote.revision, draft: currentRemote };
+      });
+
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+
+      expect(mutations).toEqual([
+        expect.objectContaining({
+          op: 'setText',
+          sessionKey,
+          text: 'fresh edit after skipped future snapshot',
+        }),
+      ]);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(
+        'fresh edit after skipped future snapshot',
+      );
+    },
+  );
+
+  it.each([
+    'same-timestamp-replacement',
+    'earlier-timestamp-replacement',
+    'untouched-legacy',
+  ] as const)(
+    'version-checks failed local import retirement on local setText ack: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `failed-import-settext-retire-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() + 60_000;
+      const failedDoc = plainTextToComposerDocument('failed legacy import');
+      expect(writePersistedComposerDraft(key, failedDoc, savedAt)).toBe(true);
+
+      localMutate.mockRejectedValueOnce(new Error("No handler registered for 'composer-draft:mutate'"));
+      localList.mockRejectedValueOnce(new Error("No handler registered for 'composer-draft:list'"));
+
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('failed legacy import');
+
+      const replacementDoc = plainTextToComposerDocument('other window replacement');
+      const replacementAt = mode === 'earlier-timestamp-replacement' ? savedAt - 5_000 : savedAt;
+      if (mode !== 'untouched-legacy') {
+        expect(writePersistedComposerDraft(key, replacementDoc, replacementAt)).toBe(true);
+      }
+
+      const editedDoc = plainTextToComposerDocument('local acknowledged edit');
+      activeText.set(sessionKey, editedDoc);
+      bridge.stageLocalTextEdit(sessionKey, editedDoc);
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 2,
+        draft: {
+          sessionKey,
+          text: 'local acknowledged edit',
+          richDoc: editedDoc,
+          richDocText: 'local acknowledged edit',
+          attachments: [],
+          revision: 2,
+          updatedAt: Date.now(),
+        },
+      });
+      await bridge.pushText(sessionKey, editedDoc);
+
+      if (mode === 'untouched-legacy') {
+        expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      } else {
+        expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([
+          { sessionId: sessionKey, text: replacementDoc, updatedAt: replacementAt },
+        ]);
       }
     },
   );
