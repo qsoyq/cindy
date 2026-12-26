@@ -67,6 +67,8 @@ function createDb(): Database.Database {
       list_preview_role TEXT,
       list_message_count INTEGER,
       cleared_at INTEGER,
+      last_activity_at INTEGER,
+      last_turn_inbox_policy TEXT,
       status TEXT NOT NULL DEFAULT 'active'
     );
     CREATE TABLE messages (

@@ -606,6 +606,54 @@ describe('sessionActiveTurn', () => {
     expect(await section()).toBe('inbox');
   });
 
+  it('retains a teammate scheduler manual delivery across a later silent scheduled turn until handled', async () => {
+    const { recordSessionTurnInboxPolicy, setOnSessionTurnEndedPersisted } =
+      await import('../sessionActiveTurn.js');
+    const { isTeammateInboxTask, parseTurnInboxPolicy, taskInboxSection } =
+      await import('@cindy/maker-shared/live-task-priority');
+    const client = createTestDbClient();
+    const teammateDir = '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace';
+    await client.exec(
+      `INSERT INTO sessions (id, source, status, last_activity_at, inbox_handled_at, last_turn_inbox_policy, created_at, updated_at)
+       VALUES ('s-teammate', 'scheduler', 'active', 2000, NULL, NULL, 100, 2000)`,
+    );
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+       VALUES ('u-manual', 'u-manual', 's-teammate', 'user', 'follow up', ?, 1000)`,
+      [JSON.stringify({ origin: { kind: 'desktop' } })],
+    );
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+       VALUES ('u-silent', 'u-silent', 's-teammate', 'user', 'scheduled check', ?, 3000)`,
+      [JSON.stringify({ origin: { kind: 'scheduler' } })],
+    );
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    await recordSessionTurnInboxPolicy('s-teammate', 'silent');
+    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: 'silent', lastUserMessageOrigin: 'desktop' });
+    const silentPatch = patches.at(-1) as { lastTurnInboxPolicy: string | null; lastUserMessageOrigin: string | null };
+    const session = {
+      source: 'scheduler',
+      workingDir: teammateDir,
+      lastUserMessageOrigin: silentPatch.lastUserMessageOrigin,
+    };
+    const taskState = {
+      status: 'active',
+      userSendAt: new Date(1000).toISOString(),
+      lastActivityAt: new Date(2000).toISOString(),
+      inboxHandledAt: null as string | null,
+      lastTurnInboxPolicy: parseTurnInboxPolicy(silentPatch.lastTurnInboxPolicy),
+    };
+    expect(isTeammateInboxTask(session)).toBe(false);
+    expect(taskInboxSection(taskState, { running: false, waiting: false, teammate: isTeammateInboxTask(session) }, 4000)).toBe('inbox');
+    expect(taskInboxSection({ ...taskState, inboxHandledAt: new Date(2500).toISOString() }, { running: false, waiting: false, teammate: isTeammateInboxTask(session) }, 4000)).toBeNull();
+
+    await recordSessionTurnInboxPolicy('s-teammate', null);
+    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: null, lastUserMessageOrigin: 'scheduler' });
+    expect(isTeammateInboxTask({ ...session, lastUserMessageOrigin: 'scheduler' })).toBe(true);
+  });
+
   it('freezes the notify context before an async barrier settles', async () => {
     const { markSessionTurnEndedAfterBarrier, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');

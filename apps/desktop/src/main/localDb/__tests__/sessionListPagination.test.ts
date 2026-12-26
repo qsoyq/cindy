@@ -66,6 +66,67 @@ it('projects the latest user message origin for inbox classification', async () 
   } finally { sqlite.close(); }
 });
 
+it('retains manual delivery provenance across silent turns and uses the authority partial index', async () => {
+  const sqlite = new Database(':memory:');
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec(`
+      CREATE INDEX idx_messages_session_created ON messages (session_id, created_at);
+      CREATE INDEX idx_messages_session_authority ON messages (session_id, created_at)
+        WHERE "messages"."role" IN ('user', 'ask_user', 'plan_review') AND "messages"."rewind_at" IS NULL;
+    `);
+    sqlite.exec(`
+      INSERT INTO sessions (id,status,source,user_send_at,last_activity_at,last_turn_inbox_policy,updated_at,created_at) VALUES
+        ('manual-then-silent','active','scheduler',1000,2000,'silent',4000,100),
+        ('auto-then-silent','active','scheduler',2000,2000,'silent',4000,100),
+        ('manual-then-loud','active','scheduler',4000,4000,NULL,4000,100);
+    `);
+    const insert = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)");
+    insert.run('m1', 'm1', 'manual-then-silent', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    for (let i = 0; i < 200; i++) {
+      insert.run(`t${i}`, `t${i}`, 'manual-then-silent', 'tool_use', '{}', null, 2001 + i);
+    }
+    insert.run('s1', 's1', 'manual-then-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('a1', 'a1', 'auto-then-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('a2', 'a2', 'auto-then-silent', 'user', 'silent check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('l1', 'l1', 'manual-then-loud', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('l2', 'l2', 'manual-then-loud', 'user', 'scheduled report', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    sqlite.exec('ANALYZE');
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const prepare = sqlite.prepare.bind(sqlite);
+    vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+      const stmt = prepare(query);
+      const wrap = <T extends (...args: unknown[]) => unknown>(fn: T) =>
+        ((...args: unknown[]) => {
+          captured.push({ sql: query, params: args });
+          return fn.apply(stmt, args);
+        }) as T;
+      stmt.all = wrap(stmt.all);
+      stmt.get = wrap(stmt.get);
+      return stmt;
+    }) as typeof sqlite.prepare);
+    const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
+    const rows = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
+    const origins = new Map(rows.map(row => {
+      const projected = projectSessionReadResult(flattenSessionReadRow(row));
+      return [projected.id, projected.lastUserMessageOrigin];
+    }));
+    expect(origins.get('manual-then-silent')).toBe('desktop');
+    expect(origins.get('auto-then-silent')).toBe('scheduler');
+    expect(origins.get('manual-then-loud')).toBe('scheduler');
+    const originQuery = captured.find(entry => entry.sql.includes('last_user_message_origin'));
+    expect(originQuery).toBeDefined();
+    const plan = (prepare(`EXPLAIN QUERY PLAN ${originQuery!.sql}`).all(...originQuery!.params) as Array<{ detail: string }>)
+      .map(entry => entry.detail)
+      .join('\n');
+    expect(plan).toContain('SEARCH tail USING INDEX idx_messages_session_authority');
+    expect(plan).not.toMatch(/tail USING INDEX idx_messages_session_created/);
+  } finally { sqlite.close(); }
+});
+
 it('pages the actual list query across tied timestamps without skipping or repeating rows', async () => {
   const sqlite = new Database(':memory:');
   try {

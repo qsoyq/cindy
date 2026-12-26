@@ -924,7 +924,6 @@ export function broadcastMessageDeleted(
   scheduleBotRemoteResourceChangedForSession(payload.sessionId, ownerScope?.ownerScopeKey);
   const ownerStamp = ownerStampForBroadcast(ownerScope);
   if (ownerStamp === null) return;
-  void refreshLastUserMessageOriginInDb(payload.sessionId, ownerScope);
   scheduleNativeHistoryBackupCleanup(payload.sessionId);
   if (ownerScope !== undefined && ownerScope !== null) {
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
@@ -955,7 +954,10 @@ export const rewindPersistedUserMessageAfterClear = createMessageClearRecovery({
   removeMediaRefs: params => removeMediaRefs(params),
   collectCindyMediaHashes: content => collectCindyMediaHashes(content),
   removeSessionAttachmentRefIfUnreferencedByLiveMessage: params => removeSessionAttachmentRefIfUnreferencedByLiveMessage(params),
-  broadcastMessageDeleted: (payload, scope) => broadcastMessageDeleted(payload, scope),
+  broadcastMessageDeleted: (payload, scope) => {
+    broadcastMessageDeleted(payload, scope);
+    void refreshLastUserMessageOriginInDb(payload.sessionId, scope);
+  },
   recomputePrRefsForSession: id => recomputePrRefsForSession(id),
   log,
 });
@@ -998,7 +1000,12 @@ export async function supersedeRetriedUserTurn(
   invalidateSessionGetFlight(sessionId);
   try {
     return await supersedeRetriedUserTurnWithPorts(sessionId, args, {
-      captureOwnerBroadcastScope, isOwnerBroadcastScopeCurrent, broadcastMessageDeleted,
+      captureOwnerBroadcastScope,
+      isOwnerBroadcastScopeCurrent,
+      broadcastMessageDeleted: (payload, scope) => {
+        broadcastMessageDeleted(payload, scope);
+        void refreshLastUserMessageOriginInDb(payload.sessionId, scope);
+      },
     });
   } finally {
     invalidateSessionGetFlight(sessionId);

@@ -792,6 +792,7 @@ import {
   commitMessageDeletion,
   createMessage as createDbMessage,
   findLatestContextRebuildMeta,
+  refreshLastUserMessageOriginInDb,
   rewindPersistedUserMessageAfterClear,
   findParkedEngineSession,
   getMessageDeletionTarget,
@@ -14830,6 +14831,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clientId: requestedClientId,
         clientIds: deletedClientIds,
       });
+      void refreshLastUserMessageOriginInDb(sessionId);
       for (const runId of subagentRunIds) {
         broadcastSubagentRunsChanged({ sessionId, runId, created: false, firstForSession: false });
       }
@@ -30250,6 +30252,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           clientId: hiddenClientIds[0],
           clientIds: hiddenClientIds,
         });
+        void refreshLastUserMessageOriginInDb(sessionId);
       }
       const visibleRows = await owner.client
         .drizzle.select()

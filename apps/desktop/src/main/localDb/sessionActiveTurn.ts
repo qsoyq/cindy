@@ -14,6 +14,7 @@ import {
   setSessionInterruptionBootAtForTests,
 } from './sessionInterruptionBoot';
 import { botProfiles, botSessionLinks, messages, sessions } from './schema';
+import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 import { createLogger } from '../logger';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { boundedSummary } from '../maker-ipc/recoveryCoordinator.js';
@@ -54,7 +55,7 @@ type PersistedTurnTiming = {
 };
 type TurnPersistedPatch =
   | (PersistedTurnTiming & { lastTurnEndedAt: number })
-  | { lastTurnInboxPolicy: TurnInboxPolicy | null; inboxHandledAt?: string };
+  | { lastTurnInboxPolicy: TurnInboxPolicy | null; inboxHandledAt?: string; lastUserMessageOrigin?: string | null };
 type TurnEndedListener = (sessionId: string, patch: TurnPersistedPatch, context: unknown) => void;
 
 let _onTurnEndedPersisted: TurnEndedListener | null = null;
@@ -242,17 +243,22 @@ async function writeTurnInboxPolicy(
 ): Promise<void> {
   if (!db) return;
   try {
-    const result = await db.update(sessions)
+    const [updated] = await db.update(sessions)
       .set({ lastTurnInboxPolicy: policy, ...(handledAt === undefined ? {} : { inboxHandledAt: handledAt }) })
       .where(and(
         eq(sessions.id, sessionId),
         handledAt === undefined ? sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}` : undefined,
       ))
-      .run();
-    if (result.changes === 0 || !_onTurnEndedPersisted) return;
+      .returning({
+        source: sessions.source,
+        lastUserMessageOrigin: lastUserMessageOriginSql,
+      })
+      .all();
+    if (!updated || !_onTurnEndedPersisted) return;
     _onTurnEndedPersisted(sessionId, {
       lastTurnInboxPolicy: policy,
       ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
+      ...(updated.source === 'scheduler' ? { lastUserMessageOrigin: updated.lastUserMessageOrigin ?? null } : {}),
     }, notifyContext);
   } catch (err) {
     log.warn('record turn inbox policy failed', {
