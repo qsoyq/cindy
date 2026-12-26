@@ -859,9 +859,22 @@ function canShortenPiError(body: Record<string, unknown>, detail: string, modelU
   }));
 }
 
+const PI_ERROR_STATUS_KEYS = new Set(['status', 'statuscode', 'statustext', 'httpstatus', 'httpstatuscode']);
+
+function piErrorStatusValues(record: Record<string, unknown> | undefined): unknown[] {
+  if (!record) return [];
+  return Object.entries(record)
+    .filter(([key]) => PI_ERROR_STATUS_KEYS.has(key.toLowerCase().replace(/[-_ ]/g, '')))
+    .map(([, value]) => value);
+}
+
 function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean {
   const { error, details } = piErrorFields(body);
-  const fields = [body.code, body.type, error?.code, error?.type, (error ?? body).error, ...details];
+  const fields = [
+    body.code, body.type, error?.code, error?.type, (error ?? body).error,
+    body.cause, error?.cause,
+    ...piErrorStatusValues(body), ...piErrorStatusValues(error), ...details,
+  ];
   return fields.some(value => {
     const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
     if (text && !text.startsWith('{')) {
