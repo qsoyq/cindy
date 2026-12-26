@@ -29,7 +29,7 @@ import {
 import { updateScheduleOnDevice } from '../../../renderer/features/scheduler/lib/schedulerTransport';
 import { createScheduleOperations } from '../../maker-ipc/scheduleOperationsCore';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
-import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
+import { failureRecoveredSql, recentUnreadRunIds, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
 import { queryAutoRunTimings } from '../../localDb/autoRunTimings';
 import { installScheduleIndexWriteCounters } from '../../localDb/scheduleIndexWrites';
 
@@ -1513,6 +1513,54 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect([...(await queryAutoRunTimings(db as never, 'broken')).keys()]).toEqual([]);
       expect([...(await queryAutoRunTimings(db as never, 'headless')).keys()]).toEqual([]);
     } finally { close(); }
+  });
+
+  it('selects the same ordered unread IDs across ties and short histories', async () => {
+    const h = createStorageHarness();
+    try {
+      for (const [id, source] of [['public', 'user'], ['legacy', 'user'], ['routine', 'bot']] as const) {
+        await h.storage.insert(baseSchedule({ id, source }));
+      }
+      h.sqlite.exec("UPDATE schedules SET source = NULL WHERE id = 'legacy'");
+      const insert = h.sqlite.prepare(`INSERT INTO schedule_runs
+        (id, schedule_id, fired_at, status, read_at) VALUES (?, ?, ?, ?, ?)`);
+      insert.run('bot', 'routine', 900, 'success', null);
+      insert.run('read', 'public', 901, 'failed', 0);
+      insert.run('skipped', 'public', 902, 'skipped', null);
+      const reference = h.sqlite.prepare(`SELECT schedule_runs.id
+        FROM schedule_runs JOIN schedules ON schedules.id = schedule_runs.schedule_id
+        WHERE schedules.source IS NOT 'bot' AND schedule_runs.read_at IS NULL
+          AND schedule_runs.status IN ('success', 'failed', 'aborted', 'interrupted')
+        ORDER BY schedule_runs.fired_at DESC, schedule_runs.id DESC LIMIT 200`);
+      const db = drizzle(h.sqlite);
+      const check = () => expect(db.all(sql`SELECT * FROM ${recentUnreadRunIds}`)).toEqual(reference.all());
+      check();
+      for (let i = 0; i < 407; i++) {
+        insert.run(`run-${i}`, i % 2 ? 'public' : 'legacy', Math.floor(i / 13),
+          ['success', 'failed', 'aborted', 'interrupted'][i % 4], null);
+        if (i === 16 || i === 199) check();
+      }
+      check();
+      h.sqlite.exec('UPDATE schedule_runs SET fired_at = 0');
+      check();
+    } finally {
+      h.close();
+    }
+  });
+
+  it('bounds unread ID lookups by the partial index timestamp range without planner statistics', () => {
+    const h = createStorageHarness();
+    try {
+      const plan = drizzle(h.sqlite).all<{ detail: string }>(sql`EXPLAIN QUERY PLAN SELECT * FROM ${recentUnreadRunIds}`);
+      const searches = plan.map(({ detail }) => detail).filter((detail) => detail.includes('schedule_runs'));
+      expect(searches).toHaveLength(2);
+      for (const search of searches) {
+        expect(search).toMatch(/SEARCH schedule_runs USING (?:COVERING )?INDEX idx_schedule_runs_unread_terminal \(schedule_id=\? AND status=\?/);
+      }
+      expect(searches.some((search) => search.includes('fired_at>?'))).toBe(true);
+    } finally {
+      h.close();
+    }
   });
 
   it('limits hook evaluation to the newest eligible unread runs across schedules', async () => {

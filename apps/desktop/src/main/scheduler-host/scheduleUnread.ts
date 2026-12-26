@@ -100,8 +100,18 @@ export function failureRecoveredSql(alias: RunTable) {
 const publicRuns = sql`FROM schedule_runs JOIN schedules ON schedules.id = schedule_runs.schedule_id
   WHERE ${publicSchedule}`;
 
-export const recentUnreadRunIds = sql`(SELECT schedule_runs.id ${publicRuns} AND ${unreadTerminalRunWhere()}
-  ORDER BY schedule_runs.fired_at DESC, schedule_runs.id DESC LIMIT 200)`;
+const unreadWindowSize = 200;
+const publicUnreadRuns = sql`FROM schedules CROSS JOIN schedule_runs ON schedule_runs.schedule_id = schedules.id
+  WHERE ${publicSchedule} AND ${unreadTerminalRunWhere()}`;
+
+const oldestRecentUnreadTime = sql`(SELECT min(fired_at) FROM (
+  SELECT schedule_runs.fired_at ${publicUnreadRuns}
+  ORDER BY schedule_runs.fired_at DESC LIMIT ${unreadWindowSize}
+))`;
+
+export const recentUnreadRunIds = sql`(SELECT schedule_runs.id ${publicUnreadRuns}
+  AND schedule_runs.fired_at >= ${oldestRecentUnreadTime}
+  ORDER BY schedule_runs.fired_at DESC, schedule_runs.id DESC LIMIT ${unreadWindowSize})`;
 
 export function latestUnresolvedFailureId(sessionId: SQLWrapper, kind: 'failed' | 'failed-or-interrupted' = 'failed-or-interrupted') {
   const eligible = kind === 'failed' ? sql`failed.status = 'failed'` : sql`failed.status IN ('failed', 'interrupted')`;
